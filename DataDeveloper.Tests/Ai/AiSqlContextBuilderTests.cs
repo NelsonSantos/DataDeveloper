@@ -45,6 +45,23 @@ public class AiSqlContextBuilderTests
     [InlineData(DatabaseType.Oracle)]
     [InlineData(DatabaseType.MySql)]
     [InlineData(DatabaseType.SqLite)]
+    public async Task StablePrompt_StartsWithTheReplyLanguageRule(DatabaseType databaseType)
+    {
+        var builder = new AiSqlContextBuilder(CreateSource(), databaseType);
+
+        var prompt = await builder.BuildStableSystemPromptAsync();
+
+        Assert.StartsWith("Reply language:", prompt);
+        Assert.Contains("latest message", prompt);
+        Assert.Contains("not a reason to switch", prompt);
+    }
+
+    [Theory]
+    [InlineData(DatabaseType.SqlServer)]
+    [InlineData(DatabaseType.PostgresSql)]
+    [InlineData(DatabaseType.Oracle)]
+    [InlineData(DatabaseType.MySql)]
+    [InlineData(DatabaseType.SqLite)]
     public async Task StablePrompt_TellsTheModelToAskForTablesInsteadOfGuessingColumns(DatabaseType databaseType)
     {
         var builder = new AiSqlContextBuilder(CreateSource(), databaseType);

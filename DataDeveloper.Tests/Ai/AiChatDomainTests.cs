@@ -144,6 +144,24 @@ public class AiChatDomainTests
     }
 
     [Fact]
+    public void Composer_LabelsTheUserMessage_WhenTheStructureComesFirst()
+    {
+        var prompt = AiPromptComposer.Compose("make a query", [], "Structure of the objects relevant to this message:\nTable teste:\n  id integer");
+
+        Assert.EndsWith($"{AiPromptComposer.UserMessageLabel}{Environment.NewLine}make a query", prompt);
+        Assert.StartsWith("Structure of the objects", prompt);
+    }
+
+    [Fact]
+    public void Composer_DoesNotLabelAMessageWithoutStructure()
+    {
+        Assert.Equal("make a query", AiPromptComposer.Compose("make a query", []));
+        Assert.DoesNotContain(
+            AiPromptComposer.UserMessageLabel,
+            AiPromptComposer.Compose("fix", [new AiTextAttachment("a.sql", "select 1")]));
+    }
+
+    [Fact]
     public void Composer_DescribesAttachmentsForHistoryWithoutTheirContent()
     {
         var text = AiPromptComposer.DescribeForHistory("why?", [new AiTextAttachment("a.sql", "secret")], ["dbo.Orders"]);
