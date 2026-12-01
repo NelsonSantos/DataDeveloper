@@ -34,8 +34,14 @@
   - The window's Cut/Copy/Paste/Undo shortcuts stayed with the last SQL editor when focus moved to the chat. Focusing a text of the chat now releases them; focusing a button does not, so Cmd/Ctrl+Z still undoes an "Insert in editor".
   - Popups (chat list rename, "Other model...", usage, table picker) are outside the panel's tree, so each one releases the shortcuts itself.
   - A single-line box silently dropped a paste starting with a line break: the rename and model boxes now paste multi-line text as one line.
+- **#85 feat: send a failed AI chat question again** (https://github.com/NelsonSantos/DataDeveloper/pull/85)
+  - Adds a "Try again" button to the latest error of the AI chat (also after Stop). The unanswered question and the error leave the conversation, and the same message goes out again with the same attachments and the currently selected model. The composer is left alone.
+  - Fixes the table structure being omitted from the next question after a failed call (also after a schema refresh): only structures sent with answered questions count as known.
+  - The button is not kept after another message, a chat switch, clearing the chat or closing the app.
+  - The Claude CLI records a failed question in its session (checked with a non-existent model), so on a retry the model sees it twice.
 
 ## Included Commits
+- b078ee5 Merge pull request #85 from NelsonSantos/feature/ai-chat-try-again
 - 20e632c Merge pull request #84 from NelsonSantos/feature/ai-chat-clipboard-shortcuts
 - 4add114 Merge pull request #83 from NelsonSantos/feature/ai-response-language
 - 233e2de Merge pull request #75 from NelsonSantos/feature/ai-destructive-sql-warning
