@@ -183,6 +183,10 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                    <Button Content="Try again" Classes="small" HorizontalAlignment="Left"
+                                            IsVisible="{Binding RetryCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                            Command="{Binding RetryCommand}"
+                                            ToolTip.Tip="Send the same message again, with its attachments." />
                                 </StackPanel>
                             </Border>
                         </DataTemplate>

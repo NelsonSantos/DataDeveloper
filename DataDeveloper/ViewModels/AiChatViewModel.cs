@@ -42,6 +42,7 @@ public partial class AiChatViewModel : ViewModelBase
     private bool _redescribeSchema;
     private long? _contextWindow;
     private readonly Dictionary<string, AiRateLimit> _rateLimits = new(StringComparer.OrdinalIgnoreCase);
+    private FailedTurn? _failedTurn;
 
     public AiChatViewModel(
         IConnectionSettings connection,
@@ -61,7 +62,8 @@ public partial class AiChatViewModel : ViewModelBase
         RefreshChats();
 
         var canSend = this.WhenAnyValue(vm => vm.IsBusy, vm => vm.Draft, (busy, draft) => !busy && !string.IsNullOrWhiteSpace(draft));
-        SendCommand = ReactiveCommand.CreateFromTask(() => SendAsync(Draft), canSend);
+        SendCommand = ReactiveCommand.CreateFromTask(() => SendFromComposerAsync(Draft), canSend);
+        _retryCommand = ReactiveCommand.CreateFromTask(RetryAsync, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
         StopCommand = ReactiveCommand.Create(Stop, this.WhenAnyValue(vm => vm.IsBusy));
         ClearCommand = ReactiveCommand.Create(ClearHistory, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
         NewChatCommand = ReactiveCommand.Create(StartNewChat, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
@@ -161,6 +163,9 @@ public partial class AiChatViewModel : ViewModelBase
     /// <summary>True when Cmd/Ctrl+Enter sends and Enter adds a line; false (default) when Enter sends.</summary>
     [Reactive] private bool _sendWithModifier;
 
+    // Handed to the latest error bubble only, which is where "Try again" shows.
+    private readonly ReactiveCommand<Unit, Unit> _retryCommand;
+
     public ReactiveCommand<Unit, Unit> SendCommand { get; }
     public ReactiveCommand<Unit, Unit> StopCommand { get; }
     public ReactiveCommand<Unit, Unit> ClearCommand { get; }
@@ -203,7 +208,7 @@ public partial class AiChatViewModel : ViewModelBase
                 Attachments.Add(attachment);
         }
 
-        await SendAsync(prompt);
+        await SendFromComposerAsync(prompt);
     }
 
     public AiAttachmentItem CreateTextAttachment(string name, string content) =>
@@ -326,6 +331,7 @@ public partial class AiChatViewModel : ViewModelBase
 
         _history.Clear();
         Messages.Clear();
+        _failedTurn = null;
         Attachments.Clear();
         StatusText = string.Empty;
 
@@ -405,37 +411,78 @@ public partial class AiChatViewModel : ViewModelBase
 
         _history.Clear();
         Messages.Clear();
+        _failedTurn = null;
         this.RaisePropertyChanged(nameof(HasMessages));
         StatusText = string.Empty;
     }
 
-    private async Task SendAsync(string text)
+    // Sends what is in the composer, which is emptied.
+    private async Task SendFromComposerAsync(string text)
     {
         text = text.Trim();
         if (text.Length == 0)
             return;
 
-        var files = Attachments.Where(a => a.TextContent is not null).Select(a => new AiTextAttachment(a.Name, a.TextContent!)).ToList();
-        var objects = Attachments.Where(a => a.DatabaseObject is not null).Select(a => a.DatabaseObject!).ToList();
-        var historyText = AiPromptComposer.DescribeForHistory(text, files, objects.Select(o => o.QualifiedName).ToList());
-
+        var attachments = Attachments.ToList();
         Draft = string.Empty;
         Attachments.Clear();
+
+        await SendAsync(text, attachments);
+    }
+
+    // Takes the unanswered question and its error out of the conversation and sends the same message again. The composer
+    // is left alone: it may already hold the next question.
+    private async Task RetryAsync()
+    {
+        if (IsBusy || _failedTurn is not { } failed)
+            return;
+
+        _failedTurn = null;
+        if (_chatId is { } chatId && _history.Count > 0 && ReferenceEquals(_history[^1], failed.Stored))
+        {
+            _historyRepository.RemoveLastQuestion(chatId);
+            _history.RemoveAt(_history.Count - 1);
+        }
+
+        Messages.Remove(failed.Error);
+        Messages.Remove(failed.Question);
+
+        await SendAsync(failed.Text, failed.Attachments);
+    }
+
+    private async Task SendAsync(string text, IReadOnlyList<AiAttachmentItem> attachments)
+    {
+        if (_failedTurn is { } older)
+        {
+            older.Error.RetryCommand = null;
+            _failedTurn = null;
+        }
+
+        var files = attachments.Where(a => a.TextContent is not null).Select(a => new AiTextAttachment(a.Name, a.TextContent!)).ToList();
+        var objects = attachments.Where(a => a.DatabaseObject is not null).Select(a => a.DatabaseObject!).ToList();
+        var historyText = AiPromptComposer.DescribeForHistory(text, files, objects.Select(o => o.QualifiedName).ToList());
+
         StatusText = string.Empty;
 
         var previous = AiTranscriptFormatter.TrimHistory(_history);
 
-        // Structures already in the conversation (in an earlier message the model saw) are not sent again.
-        var knownStructure = _redescribeSchema
+        // Structures already in the conversation are not sent again. Only answered messages count: after a failed call
+        // there is no telling whether the model ever received what went with it.
+        var redescribeSchema = _redescribeSchema;
+        var knownStructure = redescribeSchema
             ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            : AiSqlContextBuilder.FindDescribedObjects(_history.Select(m => m.ModelContent));
+            : AiSqlContextBuilder.FindDescribedObjects(_history
+                .Where((_, index) => index + 1 < _history.Count && _history[index + 1].Role == AiChatRole.Assistant)
+                .Select(m => m.ModelContent));
         _redescribeSchema = false;
 
         // The question shows at once; it is stored when the model's view of it is known.
         var userMessage = new AiChatMessage(AiChatRole.User, historyText, DateTime.UtcNow);
-        Messages.Add(new AiChatMessageViewModel(AiChatRole.User, historyText, false, InsertCode, AssessRisk));
+        var question = new AiChatMessageViewModel(AiChatRole.User, historyText, false, InsertCode, AssessRisk);
+        Messages.Add(question);
         this.RaisePropertyChanged(nameof(HasMessages));
-        var remembered = false;
+        AiChatMessage? stored = null;
+        AiChatMessageViewModel? error = null;
 
         IsBusy = true;
         _cancellation = new CancellationTokenSource();
@@ -466,8 +513,9 @@ public partial class AiChatViewModel : ViewModelBase
 
             // Keep what the model saw, so later turns and a rebuilt session still have the attachments and structures.
             var modelContent = files.Count > 0 || newStructure.Length > 0 ? prompt : null;
-            Remember(userMessage with { ModelContent = modelContent });
-            remembered = true;
+            var remembered = userMessage with { ModelContent = modelContent };
+            Remember(remembered);
+            stored = remembered;
             NameChatAfterFirstQuestion(text);
 
             var session = CreateSession();
@@ -487,23 +535,31 @@ public partial class AiChatViewModel : ViewModelBase
             }
             else
             {
-                AddError($"{response.ErrorMessage} (Check Preferences > AI Assistant.)");
+                error = AddError($"{response.ErrorMessage} (Check Preferences > AI Assistant.)");
             }
         }
         catch (OperationCanceledException)
         {
-            AddError("Stopped.");
+            error = AddError("Stopped.");
         }
         catch (Exception exception)
         {
-            AddError(exception.Message);
+            error = AddError(exception.Message);
         }
         finally
         {
-            if (!remembered)
+            if (stored is null)
             {
                 Remember(userMessage);
+                stored = userMessage;
                 NameChatAfterFirstQuestion(text);
+            }
+
+            if (error is not null)
+            {
+                _redescribeSchema |= redescribeSchema;
+                _failedTurn = new FailedTurn(text, attachments, stored, question, error);
+                error.RetryCommand = _retryCommand;
             }
 
             IsBusy = false;
@@ -618,11 +674,21 @@ public partial class AiChatViewModel : ViewModelBase
         this.RaisePropertyChanged(nameof(HasMessages));
     }
 
-    private void AddError(string text)
+    private AiChatMessageViewModel AddError(string text)
     {
-        Messages.Add(new AiChatMessageViewModel(AiChatRole.Assistant, text, true, null));
+        var error = new AiChatMessageViewModel(AiChatRole.Assistant, text, true, null);
+        Messages.Add(error);
         this.RaisePropertyChanged(nameof(HasMessages));
+        return error;
     }
+
+    // The latest question that got no answer, kept (in memory only) so it can be sent again as it was.
+    private sealed record FailedTurn(
+        string Text,
+        IReadOnlyList<AiAttachmentItem> Attachments,
+        AiChatMessage Stored,
+        AiChatMessageViewModel Question,
+        AiChatMessageViewModel Error);
 }
 
 /// <summary>A model the picker offers: the id sent to the CLI and the name shown to the user.</summary>

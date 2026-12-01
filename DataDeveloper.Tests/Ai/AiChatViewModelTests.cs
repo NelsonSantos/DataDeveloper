@@ -1,3 +1,4 @@
+using System.Reactive.Threading.Tasks;
 using DataDeveloper.Services;
 using Microsoft.Data.Sqlite;
 using DataDeveloper.Data.Ai;
@@ -449,6 +450,110 @@ public class AiChatViewModelTests : IDisposable
         Assert.True(error.IsError);
         Assert.Contains("Failed to authenticate", error.Content);
         Assert.Single(StoredMessages());
+    }
+
+    private const string AuthError = """{"type":"result","is_error":true,"result":"Failed to authenticate"}""";
+
+    [Fact]
+    public async Task Retry_SendsTheSameMessageAndAttachmentsWithoutDuplicatingIt()
+    {
+        _runner.Answer(AuthError, exitCode: 1);
+        _runner.Answer(PlainAnswer);
+        var viewModel = CreateViewModel();
+        await viewModel.AskAsync("review", [viewModel.CreateTextAttachment("q.sql", "select * from t")]);
+        var error = viewModel.Messages[^1];
+        Assert.NotNull(error.RetryCommand);
+
+        // What the user is writing in the meantime stays in the composer.
+        viewModel.Draft = "next question";
+        viewModel.Attachments.Add(viewModel.CreateTextAttachment("other.sql", "select 2"));
+
+        await error.RetryCommand!.Execute().ToTask();
+
+        Assert.Equal(_runner.Requests[0].StandardInput, _runner.Requests[1].StandardInput);
+        Assert.Equal(["review\n\n(Attached: q.sql)", "ok"], viewModel.Messages.Select(m => m.Content));
+        Assert.Equal(["review\n\n(Attached: q.sql)", "ok"], StoredMessages().Select(m => m.Content));
+        Assert.Equal("next question", viewModel.Draft);
+        Assert.Equal("other.sql", Assert.Single(viewModel.Attachments).Name);
+    }
+
+    [Fact]
+    public async Task Retry_CanBeRepeatedWhileItKeepsFailing()
+    {
+        _runner.Answer(AuthError, exitCode: 1);
+        _runner.Answer(AuthError, exitCode: 1);
+        var viewModel = CreateViewModel();
+        await viewModel.AskAsync("hello");
+
+        await viewModel.Messages[^1].RetryCommand!.Execute().ToTask();
+
+        Assert.Equal(2, viewModel.Messages.Count);
+        Assert.NotNull(viewModel.Messages[^1].RetryCommand);
+        Assert.Single(StoredMessages());
+    }
+
+    [Fact]
+    public async Task Retry_IsOfferedOnlyForTheLatestError()
+    {
+        _runner.Answer(AuthError, exitCode: 1);
+        _runner.Answer(PlainAnswer);
+        var viewModel = CreateViewModel();
+        await viewModel.AskAsync("first");
+        var error = viewModel.Messages[^1];
+
+        await viewModel.AskAsync("second");
+
+        Assert.Null(error.RetryCommand);
+        Assert.All(viewModel.Messages, message => Assert.Null(message.RetryCommand));
+    }
+
+    [Fact]
+    public async Task Retry_ResumesTheSessionOfTheConversation()
+    {
+        _runner.Answer(PlainAnswer);
+        _runner.Answer(AuthError, exitCode: 1);
+        _runner.Answer(PlainAnswer);
+        var viewModel = CreateViewModel(withSessions: true, new TableSource());
+        await viewModel.AskAsync("hello");
+        await viewModel.AskAsync("how many rows does Orders have?");
+
+        await viewModel.Messages[^1].RetryCommand!.Execute().ToTask();
+
+        Assert.Contains("--resume", _runner.Requests[2].Arguments);
+        Assert.Contains("Table Orders:", _runner.Requests[2].StandardInput);
+        Assert.Equal(_runner.Requests[1].StandardInput, _runner.Requests[2].StandardInput);
+    }
+
+    [Fact]
+    public async Task Structure_OfAFailedQuestionIsSentAgainWithTheNextOne()
+    {
+        _runner.Answer(PlainAnswer);
+        _runner.Answer(AuthError, exitCode: 1);
+        _runner.Answer(PlainAnswer);
+        var viewModel = CreateViewModel(withSessions: true, new TableSource());
+        await viewModel.AskAsync("hello");
+        await viewModel.AskAsync("how many rows does Orders have?");
+
+        // Reopened, as after restarting the app: nothing about the failure is left in memory.
+        await CreateViewModel(withSessions: true, new TableSource()).AskAsync("and which Orders are late?");
+
+        Assert.Contains("Table Orders:", _runner.Requests[2].StandardInput);
+    }
+
+    [Fact]
+    public async Task Structure_IsDescribedAgainWhenTheFirstQuestionAfterASchemaChangeFails()
+    {
+        _runner.Answer(PlainAnswer);
+        _runner.Answer(AuthError, exitCode: 1);
+        _runner.Answer(PlainAnswer);
+        var viewModel = CreateViewModel(withSessions: true, new TableSource());
+        await viewModel.AskAsync("how many rows does Orders have?");
+        viewModel.InvalidateSchema();
+        await viewModel.AskAsync("and which Orders are late?");
+
+        await viewModel.AskAsync("what about Orders again?");
+
+        Assert.Contains("Table Orders:", _runner.Requests[2].StandardInput);
     }
 
     [Fact]
