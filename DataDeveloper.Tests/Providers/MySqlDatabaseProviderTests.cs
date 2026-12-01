@@ -101,4 +101,14 @@ public class MySqlDatabaseProviderTests
         Assert.Contains("specific_name = @SpecificName", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("is_nullable", sql, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void LengthStatements_ReportLengthsAboveInt32AsUnbounded()
+    {
+        var catalog = ObjectCatalog.For(DatabaseType.MySql);
+
+        // LONGTEXT and LONGBLOB report 4294967295, which does not fit the models' int Length.
+        Assert.Contains("c.character_maximum_length > 2147483647 then -1", catalog.GetColumnsStatement(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("character_maximum_length > 2147483647 then -1", catalog.GetRoutineParametersStatement(), StringComparison.OrdinalIgnoreCase);
+    }
 }
