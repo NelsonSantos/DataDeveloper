@@ -18,6 +18,7 @@ using DataDeveloper.Data.Providers.PostgresSql;
 using DataDeveloper.Data.Providers.SqLite;
 using DataDeveloper.Data.Providers.SqlServer;
 using DataDeveloper.Data.Services;
+using DataDeveloper.Data.Services.Ssh;
 using DataDeveloper.Enums;
 using DataDeveloper.Interfaces;
 using DataDeveloper.Services;
@@ -49,6 +50,18 @@ public sealed class SqlServerAuthenticationOption
     public SqlServerAuthenticationMode Value { get; }
 }
 
+public sealed class SshAuthenticationOption
+{
+    public SshAuthenticationOption(string displayName, SshAuthenticationMethod value)
+    {
+        DisplayName = displayName;
+        Value = value;
+    }
+
+    public string DisplayName { get; }
+    public SshAuthenticationMethod Value { get; }
+}
+
 public sealed class DmlTransactionModeOption
 {
     public DmlTransactionModeOption(string displayName, DmlTransactionMode value)
@@ -64,6 +77,8 @@ public sealed class DmlTransactionModeOption
 public class ConnectionSelectorViewModel : ViewModelBase
 {
     private static readonly int[] SupportedStatementTimeouts = [15, 30, 60, 120, 240, 480];
+    private const int SshTunnelTabIndex = 1;
+    private const string SavedSecretWatermark = "(saved - click Edit to view or change)";
     private static readonly ConnectionGroup UngroupedOption = new() { Id = Guid.Empty, Name = "(Ungrouped)" };
     private readonly IConnectionSettingsRepository _connectionSettingsRepository;
     private readonly IConnectionGroupRepository _connectionGroupRepository;
@@ -115,6 +130,11 @@ public class ConnectionSelectorViewModel : ViewModelBase
             new SqlServerAuthenticationOption("SQL Server Authentication", SqlServerAuthenticationMode.SqlLogin),
             new SqlServerAuthenticationOption("Windows Authentication", SqlServerAuthenticationMode.WindowsIntegrated)
         ];
+        SshAuthenticationModes =
+        [
+            new SshAuthenticationOption("Password", SshAuthenticationMethod.Password),
+            new SshAuthenticationOption("Private key", SshAuthenticationMethod.PrivateKey)
+        ];
         DmlTransactionModes =
         [
             new DmlTransactionModeOption("Auto commit", DmlTransactionMode.AutoCommit),
@@ -149,7 +169,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
                 if (connectionModel is not null)
                     await Task.Run(() => _connectionSettingsRepository.LoadPassword(connectionModel));
                 SelectedConnection = connectionModel;
-                this.RaisePropertyChanged(nameof(PasswordWatermark));
+                RaiseSecretWatermarksChanged();
             }
         );
 
@@ -198,6 +218,23 @@ public class ConnectionSelectorViewModel : ViewModelBase
                 this.RaisePropertyChanged(nameof(SelectedSqlServerAuthenticationOption));
             });
 
+        SelectPrivateKeyFileCommand = ReactiveCommand.CreateFromTask(
+            SelectPrivateKeyFileAsync,
+            this.WhenAnyValue(x => x.SelectedConnection, x => x.IsEditing,
+                (connection, isEditing) => connection is ServerConnectionSettings && isEditing));
+
+        this.WhenAnyValue(x => x.SelectedConnection)
+            .Select(connection => connection is ServerConnectionSettings server
+                ? server.SshTunnel.WhenAnyValue(x => x.AuthenticationMethod)
+                : Observable.Return(SshAuthenticationMethod.Password))
+            .Switch()
+            .Subscribe(_ =>
+            {
+                this.RaisePropertyChanged(nameof(UsesSshPassword));
+                this.RaisePropertyChanged(nameof(UsesSshPrivateKey));
+                this.RaisePropertyChanged(nameof(SelectedSshAuthenticationOption));
+            });
+
         this.WhenAnyValue(x => x.SelectedConnection)
             .Subscribe(connection =>
             {
@@ -226,6 +263,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
         duplicate.Id = Guid.NewGuid();
         duplicate.CredentialId = null;
         duplicate.LoadedPasswordSnapshot = null;
+        (duplicate as ServerConnectionSettings)?.SshTunnel.ResetSecretReferences();
         _allConnections.Add(duplicate);
         RefreshFilteredConnections();
         SelectedConnection = duplicate;
@@ -239,13 +277,34 @@ public class ConnectionSelectorViewModel : ViewModelBase
 
         await Task.Run(() => _connectionSettingsRepository.LoadPassword(SelectedConnection));
         var databaseProvider = _databaseProviderFactoryService.GetDatabaseProvider(SelectedConnection);
-        var result = databaseProvider.TestConnection();
+        if (await ReportTunnelSettingsErrorAsync(databaseProvider))
+            return;
+
+        var result = await databaseProvider.TestConnectionAsync();
         await _dialogService.ShowDialogAsync(
-            result.Success ? result.ResultMessage : $"Could not connect to database\r\n\r\n{result.ResultMessage}",
+            result.Success
+                ? result.ResultMessage
+                : $"{DescribeFailure(result.ResultMessage, "Could not connect to database")}\r\n\r\n{result.ResultMessage}",
             "Connection...",
             DialogButtons.Ok,
             result.Success ? DialogIcon.Success : DialogIcon.Error);
     }
+
+    /// <summary>Shows what is wrong with the tunnel settings, if anything, before they are used or saved.</summary>
+    private async Task<bool> ReportTunnelSettingsErrorAsync(IDatabaseProvider databaseProvider)
+    {
+        if (databaseProvider.GetTunnelSettingsError() is not { } error)
+            return false;
+
+        SelectedEditorTabIndex = SshTunnelTabIndex;
+        await _dialogService.ShowDialogAsync(error, "Connection...", DialogButtons.Ok, DialogIcon.Warning);
+        return true;
+    }
+
+    private static string DescribeFailure(string message, string databaseFailure) =>
+        message.StartsWith(SshTunnelException.MessagePrefix, StringComparison.Ordinal)
+            ? "Could not open the SSH tunnel"
+            : databaseFailure;
 
     private void CancelAsync(StyledElement element)
     {
@@ -349,6 +408,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
     public ReadOnlyObservableCollection<string> AvailableDatabaseNames { get; }
     public IReadOnlyList<ConnectionTypeFilterOption> AvailableConnectionFilters { get; }
     public IReadOnlyList<SqlServerAuthenticationOption> SqlServerAuthenticationModes { get; }
+    public IReadOnlyList<SshAuthenticationOption> SshAuthenticationModes { get; }
     public IReadOnlyList<DmlTransactionModeOption> DmlTransactionModes { get; }
     public ObservableCollection<int> StatementTimeoutOptions { get; }
 
@@ -375,14 +435,65 @@ public class ConnectionSelectorViewModel : ViewModelBase
             this.RaisePropertyChanged(nameof(SelectedStatementTimeoutSeconds));
             this.RaisePropertyChanged(nameof(SelectedDmlTransactionModeOption));
             this.RaisePropertyChanged(nameof(SelectedConnectionGroup));
-            this.RaisePropertyChanged(nameof(PasswordWatermark));
+            this.RaisePropertyChanged(nameof(ShowsSshTunnel));
+            this.RaisePropertyChanged(nameof(ShowsNamedInstanceTunnelHint));
+            this.RaisePropertyChanged(nameof(SelectedSshTunnel));
+            RaiseSecretWatermarksChanged();
+
+            // A hidden tab would otherwise stay on screen.
+            if (!ShowsSshTunnel && SelectedEditorTabIndex == SshTunnelTabIndex)
+                SelectedEditorTabIndex = 0;
         }
     }
 
     public string PasswordWatermark =>
         SelectedConnection is { CredentialId: not null, IsPasswordLoaded: false }
-            ? "(saved - click Edit to view or change)"
+            ? SavedSecretWatermark
             : string.Empty;
+
+    public string SshPasswordWatermark =>
+        SelectedSshTunnel is { PasswordCredentialId: not null, AreSecretsLoaded: false }
+            ? SavedSecretWatermark
+            : string.Empty;
+
+    public string SshPassphraseWatermark => SelectedSshTunnel switch
+    {
+        { PassphraseCredentialId: not null, AreSecretsLoaded: false } => SavedSecretWatermark,
+        _ => "(only if the key has one)"
+    };
+
+    private void RaiseSecretWatermarksChanged()
+    {
+        this.RaisePropertyChanged(nameof(PasswordWatermark));
+        this.RaisePropertyChanged(nameof(SshPasswordWatermark));
+        this.RaisePropertyChanged(nameof(SshPassphraseWatermark));
+    }
+
+    private int _selectedEditorTabIndex;
+    public int SelectedEditorTabIndex
+    {
+        get => _selectedEditorTabIndex;
+        set => this.RaiseAndSetIfChanged(ref _selectedEditorTabIndex, value);
+    }
+
+    /// <summary>Only servers reached over the network can go through a tunnel.</summary>
+    public bool ShowsSshTunnel => SelectedConnection is ServerConnectionSettings;
+    public SshTunnelSettings? SelectedSshTunnel => (SelectedConnection as ServerConnectionSettings)?.SshTunnel;
+    public bool UsesSshPassword => SelectedSshTunnel?.AuthenticationMethod == SshAuthenticationMethod.Password;
+    public bool UsesSshPrivateKey => SelectedSshTunnel?.AuthenticationMethod == SshAuthenticationMethod.PrivateKey;
+    public bool ShowsNamedInstanceTunnelHint => SelectedConnection is SqlServerConnectionSettings;
+
+    public SshAuthenticationOption? SelectedSshAuthenticationOption
+    {
+        get => SshAuthenticationModes.FirstOrDefault(option => option.Value == SelectedSshTunnel?.AuthenticationMethod);
+        set
+        {
+            if (SelectedSshTunnel is null || value is null)
+                return;
+
+            SelectedSshTunnel.AuthenticationMethod = value.Value;
+        }
+    }
 
     private object? _selectedTreeItem;
     public object? SelectedTreeItem
@@ -459,7 +570,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
         set
         {
             this.RaiseAndSetIfChanged(ref _isEditing, value);
-            this.RaisePropertyChanged(nameof(PasswordWatermark));
+            RaiseSecretWatermarksChanged();
         }
     }
 
@@ -550,6 +661,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
     public ReactiveCommand<Unit, Unit> SelectSqLiteFileCommand { get; }
     public ReactiveCommand<Unit, Unit> CreateSqLiteFileCommand { get; }
     public ReactiveCommand<Unit, Unit> RefreshDatabaseNamesCommand { get; }
+    public ReactiveCommand<Unit, Unit> SelectPrivateKeyFileCommand { get; }
 
     private async Task OkAsync(StyledElement element)
     {
@@ -578,10 +690,17 @@ public class ConnectionSelectorViewModel : ViewModelBase
         SanitizeAuthenticationSensitiveFields(SelectedConnection);
         await Task.Run(() => _connectionSettingsRepository.LoadPassword(SelectedConnection));
 
-        if (!_secretStore.IsAvailable && !string.IsNullOrWhiteSpace(SelectedConnection.Password))
+        if (await ReportTunnelSettingsErrorAsync(
+                _databaseProviderFactoryService.GetDatabaseProvider(SelectedConnection)))
+            return false;
+
+        // After loading, so that clearing one also removes it from the secret store.
+        ClearUnusedSshSecret(SelectedConnection);
+
+        if (!_secretStore.IsAvailable && HasSecretsToStore(SelectedConnection))
         {
             await _dialogService.ShowDialogAsync(
-                $"{_secretStore.UnavailableReason}\n\nThe connection can be saved only after secure credential storage is available or the password field is left blank.",
+                $"{_secretStore.UnavailableReason}\n\nThe connection can be saved only after secure credential storage is available or the password fields are left blank.",
                 "Secure storage unavailable",
                 DialogButtons.Ok,
                 DialogIcon.Warning);
@@ -591,6 +710,11 @@ public class ConnectionSelectorViewModel : ViewModelBase
         await SaveConnectionAsync(SelectedConnection);
         return true;
     }
+
+    private static bool HasSecretsToStore(ConnectionSettings connectionSettings) =>
+        !string.IsNullOrWhiteSpace(connectionSettings.Password) ||
+        connectionSettings is ServerConnectionSettings { SshTunnel: var tunnel } &&
+        (!string.IsNullOrEmpty(tunnel.Password) || !string.IsNullOrEmpty(tunnel.Passphrase));
 
     private async Task SaveConnectionAsync(ConnectionSettings connectionSettings)
     {
@@ -809,6 +933,20 @@ public class ConnectionSelectorViewModel : ViewModelBase
         sqlServer.LoadedPasswordSnapshot = string.Empty;
     }
 
+    /// <summary>
+    /// Keeps only the secret of the chosen method. A tunnel that is off keeps both, to be switched on again.
+    /// </summary>
+    private static void ClearUnusedSshSecret(ConnectionSettings connectionSettings)
+    {
+        if (connectionSettings is not ServerConnectionSettings { SshTunnel: { Enabled: true } tunnel })
+            return;
+
+        if (tunnel.AuthenticationMethod == SshAuthenticationMethod.PrivateKey)
+            tunnel.Password = string.Empty;
+        else
+            tunnel.Passphrase = string.Empty;
+    }
+
     private static int NormalizeStatementTimeout(int? timeoutSeconds)
     {
         if (timeoutSeconds is null)
@@ -842,6 +980,16 @@ public class ConnectionSelectorViewModel : ViewModelBase
             sqLiteConnection.Database = createdPath;
     }
 
+    private async Task SelectPrivateKeyFileAsync()
+    {
+        if (SelectedSshTunnel is not { } tunnel)
+            return;
+
+        var selectedPath = await _dialogService.ShowOpenPrivateKeyFileAsync("Select SSH private key file...");
+        if (!string.IsNullOrWhiteSpace(selectedPath))
+            tunnel.PrivateKeyPath = selectedPath;
+    }
+
     private async Task RefreshDatabaseNamesAsync()
     {
         if (SelectedConnection is null)
@@ -852,13 +1000,16 @@ public class ConnectionSelectorViewModel : ViewModelBase
             await Task.Run(() => _connectionSettingsRepository.LoadPassword(SelectedConnection));
             SanitizeAuthenticationSensitiveFields(SelectedConnection);
             var databaseProvider = _databaseProviderFactoryService.GetDatabaseProvider(SelectedConnection);
-            var names = await Task.Run(() => databaseProvider.GetAvailableDatabaseNames());
+            if (await ReportTunnelSettingsErrorAsync(databaseProvider))
+                return;
+
+            var names = await databaseProvider.GetAvailableDatabaseNamesAsync();
             LoadAvailableDatabaseNames(GetCurrentDatabaseName(SelectedConnection), names);
         }
         catch (Exception ex)
         {
             await _dialogService.ShowDialogAsync(
-                $"Could not load databases\r\n\r\n{ex.Message}",
+                $"{DescribeFailure(ex.Message, "Could not load databases")}\r\n\r\n{ex.Message}",
                 "Connection...",
                 DialogButtons.Ok,
                 DialogIcon.Error);

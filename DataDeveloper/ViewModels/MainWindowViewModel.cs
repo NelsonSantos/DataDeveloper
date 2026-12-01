@@ -272,6 +272,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             connection.CancelAiRequests();
             Connections.Remove(connection);
+            connection.ReleaseTunnel();
         }
         else
             connection.ResumeAutosave();

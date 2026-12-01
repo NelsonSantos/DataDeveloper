@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
@@ -27,15 +28,31 @@ public sealed class ConnectionExportEntry
     public string? SqlServerAuthenticationMode { get; set; }
     public string DmlTransactionMode { get; set; } = string.Empty;
     public int StatementTimeoutSeconds { get; set; }
+    public ConnectionExportSshTunnel? SshTunnel { get; set; }
+}
+
+public sealed class ConnectionExportSshTunnel
+{
+    public bool Enabled { get; set; }
+    public string Host { get; set; } = string.Empty;
+    public int Port { get; set; }
+    public string User { get; set; } = string.Empty;
+    public string AuthenticationMethod { get; set; } = string.Empty;
+    public string? PrivateKeyPath { get; set; }
+    public string? Password { get; set; }
+    public string? Passphrase { get; set; }
 }
 
 public sealed class ConnectionExportFile
 {
     public const string ExpectedExportedBy = "DataDeveloper";
-    public const int CurrentFormatVersion = 1;
+    public const int BaseFormatVersion = 1;
+    /// <summary>Adds the SSH tunnel. Only files that carry one use it, so older versions can read the others.</summary>
+    public const int SshTunnelFormatVersion = 2;
+    public const int CurrentFormatVersion = SshTunnelFormatVersion;
 
     public string ExportedBy { get; set; } = ExpectedExportedBy;
-    public int FormatVersion { get; set; } = CurrentFormatVersion;
+    public int FormatVersion { get; set; } = BaseFormatVersion;
     public List<ConnectionExportEntry> Connections { get; set; } = new();
 }
 
@@ -76,11 +93,18 @@ public class ConnectionExportService : IConnectionExportService
                     ? sqlServer.AuthenticationMode.ToString()
                     : null,
                 DmlTransactionMode = connection.DmlTransactionMode.ToString(),
-                StatementTimeoutSeconds = connection.StatementTimeoutSeconds
+                StatementTimeoutSeconds = connection.StatementTimeoutSeconds,
+                SshTunnel = CreateSshTunnelEntry(connection, includePasswords)
             });
         }
 
-        var exportFile = new ConnectionExportFile { Connections = entries };
+        var exportFile = new ConnectionExportFile
+        {
+            FormatVersion = entries.Any(entry => entry.SshTunnel is not null)
+                ? ConnectionExportFile.SshTunnelFormatVersion
+                : ConnectionExportFile.BaseFormatVersion,
+            Connections = entries
+        };
 
         var json = JsonSerializer.Serialize(exportFile, new JsonSerializerOptions
         {
@@ -90,6 +114,28 @@ public class ConnectionExportService : IConnectionExportService
 
         await File.WriteAllTextAsync(filePath, json);
     }
+
+    private static ConnectionExportSshTunnel? CreateSshTunnelEntry(ConnectionSettings connection, bool includePasswords)
+    {
+        // A tunnel that is turned off but filled in is still part of the connection's settings.
+        if (connection is not ServerConnectionSettings { SshTunnel: var tunnel } ||
+            (!tunnel.Enabled && string.IsNullOrWhiteSpace(tunnel.Host)))
+            return null;
+
+        return new ConnectionExportSshTunnel
+        {
+            Enabled = tunnel.Enabled,
+            Host = tunnel.Host,
+            Port = tunnel.Port,
+            User = tunnel.User,
+            AuthenticationMethod = tunnel.AuthenticationMethod.ToString(),
+            PrivateKeyPath = NullIfEmpty(tunnel.PrivateKeyPath),
+            Password = includePasswords ? NullIfEmpty(tunnel.Password) : null,
+            Passphrase = includePasswords ? NullIfEmpty(tunnel.Passphrase) : null
+        };
+    }
+
+    private static string? NullIfEmpty(string value) => string.IsNullOrEmpty(value) ? null : value;
 
     private static string? GetServer(ConnectionSettings connection) => connection switch
     {

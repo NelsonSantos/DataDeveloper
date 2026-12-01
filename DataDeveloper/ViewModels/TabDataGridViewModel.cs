@@ -488,9 +488,7 @@ public partial class TabDataGridViewModel : BaseTabContent
         var statementExecutor = CreateStatementExecutor();
         var useSharedTransaction = ShouldUseSharedTransaction(statementExecutor);
         var provider = useSharedTransaction ? null : ConnectionSettings.GetDatabaseProvider();
-        await using var connection = useSharedTransaction ? null : provider!.GetConnection();
-        if (connection is not null)
-            await connection.OpenAsync();
+        await using var connection = useSharedTransaction ? null : await provider!.OpenConnectionAsync();
         await using var transaction = connection is null ? null : await connection.BeginTransactionAsync();
 
         try

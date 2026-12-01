@@ -9,6 +9,7 @@ using DataDeveloper.Core;
 using DataDeveloper.Data;
 using DataDeveloper.Data.Ai;
 using DataDeveloper.Data.Services;
+using DataDeveloper.Data.Services.Ssh;
 using DataDeveloper.Interfaces;
 using DataDeveloper.Services;
 using DataDeveloper.ViewModels;
@@ -67,6 +68,7 @@ public partial class App : Application
         
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            desktop.Exit += (_, _) => ServiceProvider.GetRequiredService<ISshTunnelService>().Dispose();
             _ = ShowMainWindowAsync(desktop);
         }
 
@@ -96,6 +98,11 @@ public partial class App : Application
         services.AddSingleton<IRecentConnectionsService, RecentConnectionsService>();
         services.AddSingleton<ISessionTabStore, SessionTabStore>();
         services.AddSingleton<DatabaseProviderFactoryService>();
+        services.AddSingleton<ISshHostKeyStore, SqliteSshHostKeyStore>();
+        services.AddSingleton<ISshHostKeyPrompt, SshHostKeyDialogPrompt>();
+        services.AddSingleton<ISshHostKeyVerifier, SshKnownHostsVerifier>();
+        services.AddSingleton<ISshTunnelClientFactory, SshNetTunnelClientFactory>();
+        services.AddSingleton<ISshTunnelService, SshTunnelService>();
         services.AddSingleton<ICliProcessRunner, CliProcessRunner>();
         // Each connection gets its own folder under ai-sessions, where the CLI keeps that connection's chats.
         services.AddSingleton(provider => new AiProviderFactoryService(

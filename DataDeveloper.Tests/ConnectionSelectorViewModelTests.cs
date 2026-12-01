@@ -20,7 +20,7 @@ using Xunit;
 
 namespace DataDeveloper.Tests;
 
-public class ConnectionSelectorViewModelTests
+public partial class ConnectionSelectorViewModelTests
 {
     private sealed class FakeConnectionSettingsRepository : IConnectionSettingsRepository
     {
@@ -125,11 +125,14 @@ public class ConnectionSelectorViewModelTests
     {
         public string? OpenDatabaseFileResult { get; set; }
         public string? CreateDatabaseFileResult { get; set; }
+        public string? OpenPrivateKeyFileResult { get; set; }
+        public List<string> DialogMessages { get; } = new();
         public string? SaveJsonFileResult { get; set; }
         public string? OpenJsonFileResult { get; set; }
 
         public Task<DialogResult> ShowDialogAsync(string message, string? title = null, DialogButtons buttons = DialogButtons.Ok, DialogIcon icon = DialogIcon.Info)
         {
+            DialogMessages.Add(message);
             var result = buttons switch
             {
                 DialogButtons.YesNo => DialogResult.Yes,
@@ -162,6 +165,8 @@ public class ConnectionSelectorViewModelTests
 
         public Task<string?> ShowOpenImportFileAsync(string? title = null) => Task.FromResult<string?>(null);
 
+        public Task<string?> ShowOpenPrivateKeyFileAsync(string? title = null) => Task.FromResult(OpenPrivateKeyFileResult);
+
         public Task<string?> ShowSaveExportFileDialogAsync(GridExportFormat format, string? suggestedName = null, string? title = null) => Task.FromResult<string?>(null);
     }
 
@@ -174,9 +179,12 @@ public class ConnectionSelectorViewModelTests
             _databaseNames = databaseNames;
         }
 
-        public DbConnection GetConnection() => throw new NotSupportedException();
-        public TestConnectionResult TestConnection() => new(true, "ok");
-        public IReadOnlyList<string> GetAvailableDatabaseNames() => _databaseNames;
+        public Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<TestConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TestConnectionResult(true, "ok"));
+        public Task<IReadOnlyList<string>> GetAvailableDatabaseNamesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(_databaseNames);
     }
 
     private sealed class FakeDatabaseProviderFactoryService : DatabaseProviderFactoryService
@@ -232,6 +240,62 @@ public class ConnectionSelectorViewModelTests
         Assert.Null(duplicate.CredentialId);
         Assert.Null(duplicate.LoadedPasswordSnapshot);
         Assert.Equal(original.Password, duplicate.Password);
+    }
+
+    [Fact]
+    public async Task DuplicateConnection_CopiesSshTunnel_WithoutSharingItsSecretEntries()
+    {
+        var passwordCredentialId = Guid.NewGuid();
+        var passphraseCredentialId = Guid.NewGuid();
+        var original = new MySqlConnectionSettings
+        {
+            Id = Guid.NewGuid(),
+            Name = "Original",
+            DatabaseType = DatabaseType.MySql,
+            Server = "db.internal",
+            SshTunnel = new SshTunnelSettings
+            {
+                Enabled = true,
+                Host = "bastion.example",
+                Port = 2222,
+                User = "tunnel",
+                Password = "ssh-password",
+                Passphrase = "key-passphrase",
+                PasswordCredentialId = passwordCredentialId,
+                PassphraseCredentialId = passphraseCredentialId,
+                AreSecretsLoaded = true,
+                LoadedPasswordSnapshot = "ssh-password",
+                LoadedPassphraseSnapshot = "key-passphrase"
+            }
+        };
+
+        var viewModel = new ConnectionSelectorViewModel(
+            new FakeConnectionSettingsRepository([original]),
+            new FakeConnectionGroupRepository(),
+            new FakeConnectionGroupDialogService(),
+            new FakeConnectionExportService(),
+            new FakeConnectionImportService(),
+            new FakeExportConnectionsOptionsDialogService(),
+            new DatabaseProviderFactoryService(),
+            new InMemorySecretStore(),
+            new FakeDialogService())
+        {
+            SelectedConnection = original
+        };
+
+        await viewModel.DuplicateConnectionCommand.Execute().ToTask();
+
+        var duplicate = Assert.IsType<MySqlConnectionSettings>(viewModel.SelectedConnection);
+        Assert.NotSame(original.SshTunnel, duplicate.SshTunnel);
+        Assert.True(duplicate.SshTunnel.Enabled);
+        Assert.Equal("bastion.example", duplicate.SshTunnel.Host);
+        Assert.Equal(2222, duplicate.SshTunnel.Port);
+        Assert.Equal("ssh-password", duplicate.SshTunnel.Password);
+        Assert.Equal("key-passphrase", duplicate.SshTunnel.Passphrase);
+        Assert.Null(duplicate.SshTunnel.PasswordCredentialId);
+        Assert.Null(duplicate.SshTunnel.PassphraseCredentialId);
+        Assert.Equal(passwordCredentialId, original.SshTunnel.PasswordCredentialId);
+        Assert.Equal(passphraseCredentialId, original.SshTunnel.PassphraseCredentialId);
     }
 
     [Fact]

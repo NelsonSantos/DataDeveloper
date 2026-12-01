@@ -781,6 +781,8 @@ public class TableDesignerViewModelTests
         public Task<string?> ShowSaveJsonFileDialogAsync(string? suggestedName = null, string? title = null) => Task.FromResult<string?>(null);
         public Task<string?> ShowOpenJsonFileDialogAsync(string? title = null) => Task.FromResult<string?>(null);
         public Task<string?> ShowOpenImportFileAsync(string? title = null) => Task.FromResult<string?>(null);
+        public Task<string?> ShowOpenPrivateKeyFileAsync(string? title = null) => Task.FromResult<string?>(null);
+
         public Task<string?> ShowSaveExportFileDialogAsync(GridExportFormat format, string? suggestedName = null, string? title = null) => Task.FromResult<string?>(null);
     }
 
@@ -846,6 +848,8 @@ public class TableDesignerViewModelTests
             return Task.FromResult<string?>(null);
         }
 
+        public Task<string?> ShowOpenPrivateKeyFileAsync(string? title = null) => Task.FromResult<string?>(null);
+
         public Task<string?> ShowSaveExportFileDialogAsync(GridExportFormat format, string? suggestedName = null, string? title = null)
         {
             return Task.FromResult<string?>(null);
@@ -854,14 +858,16 @@ public class TableDesignerViewModelTests
 
     private sealed class InMemoryDatabaseProvider : IDatabaseProvider
     {
-        public DbConnection GetConnection()
+        public Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken = default)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             connection.Open();
-            return connection;
+            return Task.FromResult<DbConnection>(connection);
         }
 
-        public TestConnectionResult TestConnection() => new(true, "ok");
-        public IReadOnlyList<string> GetAvailableDatabaseNames() => [];
+        public Task<TestConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TestConnectionResult(true, "ok"));
+        public Task<IReadOnlyList<string>> GetAvailableDatabaseNamesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
     }
 }

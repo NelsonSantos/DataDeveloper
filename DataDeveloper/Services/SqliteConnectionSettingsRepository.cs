@@ -57,7 +57,15 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                                   dml_transaction_mode,
                                   server,
                                   database_name,
-                                  port
+                                  port,
+                                  ssh_enabled,
+                                  ssh_host,
+                                  ssh_port,
+                                  ssh_user,
+                                  ssh_authentication_method,
+                                  ssh_private_key_path,
+                                  ssh_password_credential_id,
+                                  ssh_passphrase_credential_id
                               from app_connection
                               order by name;
                               """;
@@ -117,16 +125,28 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                     break;
             }
 
+            if (connectionSettings is ServerConnectionSettings server)
+                ReadSshTunnel(reader, server.SshTunnel);
+
             connections.Add(connectionSettings);
         }
 
         return connections;
     }
 
+    /// <summary>Reads the connection's secrets: the database password and, if any, the SSH ones.</summary>
     public void LoadPassword(ConnectionSettings connectionSettings)
     {
         ArgumentNullException.ThrowIfNull(connectionSettings);
 
+        LoadDatabasePassword(connectionSettings);
+
+        if (connectionSettings is ServerConnectionSettings server)
+            LoadSshSecrets(server.SshTunnel);
+    }
+
+    private void LoadDatabasePassword(ConnectionSettings connectionSettings)
+    {
         if (connectionSettings.IsPasswordLoaded)
             return;
 
@@ -140,6 +160,71 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
         connectionSettings.Password = ResolvePassword(connectionSettings.CredentialId);
         connectionSettings.IsPasswordLoaded = true;
         connectionSettings.LoadedPasswordSnapshot = connectionSettings.Password;
+    }
+
+    private void LoadSshSecrets(SshTunnelSettings tunnel)
+    {
+        if (tunnel.AreSecretsLoaded)
+            return;
+
+        if (tunnel.PasswordCredentialId is not null)
+            tunnel.Password = ResolvePassword(tunnel.PasswordCredentialId);
+
+        if (tunnel.PassphraseCredentialId is not null)
+            tunnel.Passphrase = ResolvePassword(tunnel.PassphraseCredentialId);
+
+        tunnel.AreSecretsLoaded = true;
+        tunnel.LoadedPasswordSnapshot = tunnel.Password;
+        tunnel.LoadedPassphraseSnapshot = tunnel.Passphrase;
+    }
+
+    private static void SaveSshSecrets(ConnectionSettings connectionSettings, ISecretStore secretStore)
+    {
+        if (connectionSettings is not ServerConnectionSettings server)
+            return;
+
+        var tunnel = server.SshTunnel;
+        tunnel.PasswordCredentialId = SaveSshSecret(
+            secretStore, tunnel.Password, tunnel.PasswordCredentialId, tunnel.LoadedPasswordSnapshot, tunnel.AreSecretsLoaded);
+        tunnel.PassphraseCredentialId = SaveSshSecret(
+            secretStore, tunnel.Passphrase, tunnel.PassphraseCredentialId, tunnel.LoadedPassphraseSnapshot, tunnel.AreSecretsLoaded);
+
+        // A secret that was never read is still only in the store, so it stays marked as not loaded.
+        if (!tunnel.AreSecretsLoaded &&
+            ((tunnel.PasswordCredentialId is not null && string.IsNullOrEmpty(tunnel.Password)) ||
+             (tunnel.PassphraseCredentialId is not null && string.IsNullOrEmpty(tunnel.Passphrase))))
+            return;
+
+        tunnel.AreSecretsLoaded = true;
+        tunnel.LoadedPasswordSnapshot = tunnel.Password;
+        tunnel.LoadedPassphraseSnapshot = tunnel.Passphrase;
+    }
+
+    /// <summary>
+    /// Writes a changed secret, or removes it when the user cleared it. Returns the credential id to persist.
+    /// An empty value that was never loaded keeps the stored secret untouched.
+    /// </summary>
+    private static Guid? SaveSshSecret(ISecretStore secretStore, string? secret, Guid? credentialId, string? snapshot, bool isLoaded)
+    {
+        // Not IsNullOrWhiteSpace: a passphrase made of spaces is valid.
+        if (!string.IsNullOrEmpty(secret))
+        {
+            if (credentialId is not null && string.Equals(secret, snapshot, StringComparison.Ordinal))
+                return credentialId;
+
+            if (!secretStore.IsAvailable)
+                throw new InvalidOperationException(secretStore.UnavailableReason ?? "Secure credential storage is not available.");
+
+            var id = credentialId ?? Guid.NewGuid();
+            secretStore.SaveAsync(id.ToString(), secret).GetAwaiter().GetResult();
+            return id;
+        }
+
+        if (credentialId is null || !isLoaded)
+            return credentialId;
+
+        secretStore.DeleteAsync(credentialId.Value.ToString()).GetAwaiter().GetResult();
+        return null;
     }
 
     public void SaveAll(IEnumerable<ConnectionSettings> connections)
@@ -177,6 +262,8 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                 item.CredentialId = null;
             }
 
+            SaveSshSecrets(item, secretStore);
+
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
             command.CommandText = """
@@ -197,6 +284,14 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                                       server,
                                       database_name,
                                       port,
+                                      ssh_enabled,
+                                      ssh_host,
+                                      ssh_port,
+                                      ssh_user,
+                                      ssh_authentication_method,
+                                      ssh_private_key_path,
+                                      ssh_password_credential_id,
+                                      ssh_passphrase_credential_id,
                                       created_at,
                                       updated_at
                                   )
@@ -217,6 +312,14 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                                       $server,
                                       $databaseName,
                                       $port,
+                                      $sshEnabled,
+                                      $sshHost,
+                                      $sshPort,
+                                      $sshUser,
+                                      $sshAuthenticationMethod,
+                                      $sshPrivateKeyPath,
+                                      $sshPasswordCredentialId,
+                                      $sshPassphraseCredentialId,
                                       $createdAt,
                                       $updatedAt
                                   );
@@ -238,6 +341,7 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
             command.Parameters.AddWithValue("$server", GetServer(item));
             command.Parameters.AddWithValue("$databaseName", GetDatabase(item));
             command.Parameters.AddWithValue("$port", GetPort(item));
+            AddSshTunnelParameters(command, item);
             command.Parameters.AddWithValue("$createdAt", now);
             command.Parameters.AddWithValue("$updatedAt", now);
             command.ExecuteNonQuery();
@@ -274,6 +378,8 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
             connectionSettings.LoadedPasswordSnapshot = string.Empty;
         }
 
+        SaveSshSecrets(connectionSettings, _secretStore);
+
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = """
@@ -294,6 +400,14 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                                   server,
                                   database_name,
                                   port,
+                                  ssh_enabled,
+                                  ssh_host,
+                                  ssh_port,
+                                  ssh_user,
+                                  ssh_authentication_method,
+                                  ssh_private_key_path,
+                                  ssh_password_credential_id,
+                                  ssh_passphrase_credential_id,
                                   created_at,
                                   updated_at
                               )
@@ -314,6 +428,14 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                                   $server,
                                   $databaseName,
                                   $port,
+                                  $sshEnabled,
+                                  $sshHost,
+                                  $sshPort,
+                                  $sshUser,
+                                  $sshAuthenticationMethod,
+                                  $sshPrivateKeyPath,
+                                  $sshPasswordCredentialId,
+                                  $sshPassphraseCredentialId,
                                   $createdAt,
                                   $updatedAt
                               )
@@ -332,6 +454,14 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                                   server = excluded.server,
                                   database_name = excluded.database_name,
                                   port = excluded.port,
+                                  ssh_enabled = excluded.ssh_enabled,
+                                  ssh_host = excluded.ssh_host,
+                                  ssh_port = excluded.ssh_port,
+                                  ssh_user = excluded.ssh_user,
+                                  ssh_authentication_method = excluded.ssh_authentication_method,
+                                  ssh_private_key_path = excluded.ssh_private_key_path,
+                                  ssh_password_credential_id = excluded.ssh_password_credential_id,
+                                  ssh_passphrase_credential_id = excluded.ssh_passphrase_credential_id,
                                   updated_at = excluded.updated_at;
                               """;
 
@@ -353,6 +483,7 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
         command.Parameters.AddWithValue("$server", GetServer(connectionSettings));
         command.Parameters.AddWithValue("$databaseName", GetDatabase(connectionSettings));
         command.Parameters.AddWithValue("$port", GetPort(connectionSettings));
+        AddSshTunnelParameters(command, connectionSettings);
         command.Parameters.AddWithValue("$createdAt", now);
         command.Parameters.AddWithValue("$updatedAt", now);
         command.ExecuteNonQuery();
@@ -366,6 +497,15 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
 
         if (connectionSettings.CredentialId is not null)
             _secretStore.DeleteAsync(connectionSettings.CredentialId.Value.ToString()).GetAwaiter().GetResult();
+
+        if (connectionSettings is ServerConnectionSettings { SshTunnel: var tunnel })
+        {
+            if (tunnel.PasswordCredentialId is not null)
+                _secretStore.DeleteAsync(tunnel.PasswordCredentialId.Value.ToString()).GetAwaiter().GetResult();
+
+            if (tunnel.PassphraseCredentialId is not null)
+                _secretStore.DeleteAsync(tunnel.PassphraseCredentialId.Value.ToString()).GetAwaiter().GetResult();
+        }
 
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
@@ -403,6 +543,14 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
                                   server text not null,
                                   database_name text not null,
                                   port integer null,
+                                  ssh_enabled integer not null default 0,
+                                  ssh_host text null,
+                                  ssh_port integer null,
+                                  ssh_user text null,
+                                  ssh_authentication_method integer not null default 0,
+                                  ssh_private_key_path text null,
+                                  ssh_password_credential_id text null,
+                                  ssh_passphrase_credential_id text null,
                                   created_at text not null,
                                   updated_at text not null
                               );
@@ -412,6 +560,14 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
         EnsureColumnExists(connection, "statement_timeout_seconds", "integer not null default 60");
         EnsureColumnExists(connection, "dml_transaction_mode", "integer null");
         EnsureColumnExists(connection, "group_id", "text null");
+        EnsureColumnExists(connection, "ssh_enabled", "integer not null default 0");
+        EnsureColumnExists(connection, "ssh_host", "text null");
+        EnsureColumnExists(connection, "ssh_port", "integer null");
+        EnsureColumnExists(connection, "ssh_user", "text null");
+        EnsureColumnExists(connection, "ssh_authentication_method", "integer not null default 0");
+        EnsureColumnExists(connection, "ssh_private_key_path", "text null");
+        EnsureColumnExists(connection, "ssh_password_credential_id", "text null");
+        EnsureColumnExists(connection, "ssh_passphrase_credential_id", "text null");
 
         _isInitialized = true;
     }
@@ -504,6 +660,40 @@ public class SqliteConnectionSettingsRepository : IConnectionSettingsRepository
             MySqlConnectionSettings mySql => (long)mySql.Port,
             _ => DBNull.Value
         };
+
+    private static void ReadSshTunnel(IDataRecord record, SshTunnelSettings tunnel)
+    {
+        string ReadText(string columnName)
+        {
+            var ordinal = record.GetOrdinal(columnName);
+            return record.IsDBNull(ordinal) ? string.Empty : record.GetString(ordinal);
+        }
+
+        var portOrdinal = record.GetOrdinal("ssh_port");
+
+        tunnel.Enabled = record.GetBoolean(record.GetOrdinal("ssh_enabled"));
+        tunnel.Host = ReadText("ssh_host");
+        tunnel.Port = record.IsDBNull(portOrdinal) ? SshTunnelSettings.DefaultPort : record.GetInt32(portOrdinal);
+        tunnel.User = ReadText("ssh_user");
+        tunnel.AuthenticationMethod = (SshAuthenticationMethod)record.GetInt32(record.GetOrdinal("ssh_authentication_method"));
+        tunnel.PrivateKeyPath = ReadText("ssh_private_key_path");
+        tunnel.PasswordCredentialId = TryGetGuid(record, "ssh_password_credential_id");
+        tunnel.PassphraseCredentialId = TryGetGuid(record, "ssh_passphrase_credential_id");
+    }
+
+    private static void AddSshTunnelParameters(SqliteCommand command, ConnectionSettings connectionSettings)
+    {
+        var tunnel = (connectionSettings as ServerConnectionSettings)?.SshTunnel;
+
+        command.Parameters.AddWithValue("$sshEnabled", tunnel?.Enabled == true ? 1 : 0);
+        command.Parameters.AddWithValue("$sshHost", tunnel?.Host ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$sshPort", tunnel?.Port ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$sshUser", tunnel?.User ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$sshAuthenticationMethod", (int)(tunnel?.AuthenticationMethod ?? SshAuthenticationMethod.Password));
+        command.Parameters.AddWithValue("$sshPrivateKeyPath", tunnel?.PrivateKeyPath ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$sshPasswordCredentialId", tunnel?.PasswordCredentialId?.ToString() ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$sshPassphraseCredentialId", tunnel?.PassphraseCredentialId?.ToString() ?? (object)DBNull.Value);
+    }
 
     private static int GetSqlServerAuthenticationMode(ConnectionSettings connectionSettings) =>
         connectionSettings is SqlServerConnectionSettings sqlServer

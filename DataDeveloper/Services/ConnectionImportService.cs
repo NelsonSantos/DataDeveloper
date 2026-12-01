@@ -147,6 +147,23 @@ public class ConnectionImportService : IConnectionImportService
         if (!string.IsNullOrEmpty(entry.Password))
             connection.Password = entry.Password;
 
+        if (connection is ServerConnectionSettings server && entry.SshTunnel is not null)
+            ApplySshTunnel(entry.SshTunnel, server.SshTunnel);
+
         return connection;
+    }
+
+    private static void ApplySshTunnel(ConnectionExportSshTunnel entry, SshTunnelSettings tunnel)
+    {
+        tunnel.Enabled = entry.Enabled;
+        tunnel.Host = entry.Host ?? string.Empty;
+        tunnel.Port = entry.Port > 0 ? entry.Port : SshTunnelSettings.DefaultPort;
+        tunnel.User = entry.User ?? string.Empty;
+        tunnel.AuthenticationMethod = Enum.TryParse<SshAuthenticationMethod>(entry.AuthenticationMethod, out var method)
+            ? method
+            : SshAuthenticationMethod.Password;
+        tunnel.PrivateKeyPath = entry.PrivateKeyPath ?? string.Empty;
+        tunnel.Password = entry.Password ?? string.Empty;
+        tunnel.Passphrase = entry.Passphrase ?? string.Empty;
     }
 }

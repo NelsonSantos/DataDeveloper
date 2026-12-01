@@ -1,0 +1,17 @@
+Port 22
+AllowUsers tunnel
+PermitRootLogin no
+
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+
+# What the tunnel needs, and nothing else.
+AllowTcpForwarding local
+GatewayPorts no
+X11Forwarding no
+AllowAgentForwarding no
+
+# The tests fail to authenticate on purpose, which must not get the client temporarily blocked.
+PerSourcePenalties no

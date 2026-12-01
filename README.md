@@ -35,6 +35,7 @@ DataDeveloper currently supports SQL Server, Oracle, MySQL, PostgreSQL, and SQLi
 - Configure Oracle connections with server, port, service name, and credentials, or point SQLite connections to a local database file
 - Store saved connections in a local app-state database
 - Store connection credentials using the operating system secure storage
+- Reach SQL Server, Oracle, MySQL, and PostgreSQL servers through an [SSH tunnel](#ssh-tunnel), authenticating with a password or a private key
 - Browse database schema from a dedicated explorer panel
 - See each table's columns, keys (primary, unique and foreign), check constraints, indexes, and triggers in the schema explorer
 - See objects outside the connection's default schema listed with their schema name (for example `sales.orders`)
@@ -56,6 +57,23 @@ DataDeveloper currently supports SQL Server, Oracle, MySQL, PostgreSQL, and SQLi
 - Track query execution and previous-result cleanup from the status bar
 - Chat with an AI assistant per connection, using the Claude Code CLI you already have signed in (no API key to configure): ask for queries, explain or fix a statement from the editor's context menu, or send a failed statement and its error straight to the chat. Only the structure of the relevant tables (names, columns, types) is sent, never row data, and the assistant only suggests: nothing is executed on your database until you review and run it yourself. Suggested scripts that can lose data (DROP, TRUNCATE, DELETE or UPDATE without a real WHERE) are flagged and need a second click before they are placed in the editor
 - Run on macOS, Windows, and Linux
+
+## SSH tunnel
+
+Use the **SSH tunnel** tab of a connection when the database is only reachable from another machine. The app opens the tunnel itself, so no separate `ssh -L` command is needed.
+
+- Enter the SSH host, port, and user, then authenticate with a password or with a private key file (and its passphrase, if it has one). These secrets are stored in the operating system secure storage.
+- The server and port on the **Connection** tab are the database as the SSH server reaches it. For a database running on the SSH server itself, use `127.0.0.1`. The local port of the tunnel is chosen automatically.
+- On the first connection the app shows the fingerprint of the SSH server and asks whether to trust it. If the server later presents a different key, the connection is blocked, and you can choose to forget the saved key and review the new one. The app keeps its own list of trusted servers and does not read the OpenSSH `known_hosts` file.
+
+Supported with SQL Server, Oracle, MySQL, and PostgreSQL. Limitations:
+
+- SQLite connections use a local file and have no tunnel.
+- `~/.ssh/config` is not read: enter the real host name or address and the user instead of a host alias, and the full path of the key file.
+- SSH agents and jump hosts are not supported.
+- SQL Server named instances need an explicit port, entered as `server\instance,port`.
+- Oracle RAC and SCAN addresses are not supported, because the database redirects the client to other addresses.
+- Azure SQL Database connections that use the `Redirect` connection policy are not expected to work through a tunnel, for the same reason.
 
 ## Releases
 

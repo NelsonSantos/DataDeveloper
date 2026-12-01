@@ -71,7 +71,7 @@ public class ConnectionExportServiceTests : IDisposable
 
         using var document = JsonDocument.Parse(json);
         Assert.Equal(ConnectionExportFile.ExpectedExportedBy, document.RootElement.GetProperty("ExportedBy").GetString());
-        Assert.Equal(ConnectionExportFile.CurrentFormatVersion, document.RootElement.GetProperty("FormatVersion").GetInt32());
+        Assert.Equal(ConnectionExportFile.BaseFormatVersion, document.RootElement.GetProperty("FormatVersion").GetInt32());
         var entry = document.RootElement.GetProperty("Connections")[0];
         Assert.False(entry.TryGetProperty("Password", out _));
     }

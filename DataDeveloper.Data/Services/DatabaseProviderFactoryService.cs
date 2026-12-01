@@ -5,19 +5,27 @@ using DataDeveloper.Data.Providers.MySql;
 using DataDeveloper.Data.Providers.PostgresSql;
 using DataDeveloper.Data.Providers.SqLite;
 using DataDeveloper.Data.Providers.SqlServer;
+using DataDeveloper.Data.Services.Ssh;
 
 namespace DataDeveloper.Data.Services;
 
 public class DatabaseProviderFactoryService
 {
+    private readonly ISshTunnelService? _tunnelService;
+
+    public DatabaseProviderFactoryService(ISshTunnelService? tunnelService = null)
+    {
+        _tunnelService = tunnelService;
+    }
+
     public virtual IDatabaseProvider GetDatabaseProvider(IConnectionSettings connectionSettings)
     {
         return connectionSettings.DatabaseType switch
         {
-            DatabaseType.SqlServer => new SqlServerDatabaseProvider((SqlServerConnectionSettings)connectionSettings),
-            DatabaseType.Oracle => new OracleDatabaseProvider((OracleConnectionSettings)connectionSettings),
-            DatabaseType.PostgresSql => new PostgresDatabaseProvider((PostgresConnectionSettings)connectionSettings),
-            DatabaseType.MySql => new MySqlDatabaseProvider((MySqlConnectionSettings)connectionSettings),
+            DatabaseType.SqlServer => new SqlServerDatabaseProvider((SqlServerConnectionSettings)connectionSettings, _tunnelService),
+            DatabaseType.Oracle => new OracleDatabaseProvider((OracleConnectionSettings)connectionSettings, _tunnelService),
+            DatabaseType.PostgresSql => new PostgresDatabaseProvider((PostgresConnectionSettings)connectionSettings, _tunnelService),
+            DatabaseType.MySql => new MySqlDatabaseProvider((MySqlConnectionSettings)connectionSettings, _tunnelService),
             DatabaseType.SqLite => new SqLiteDatabaseProvider((SqLiteConnectionSettings)connectionSettings),
             _ => throw new NotImplementedException($"Database type {connectionSettings.DatabaseType} is not implemented")
         };

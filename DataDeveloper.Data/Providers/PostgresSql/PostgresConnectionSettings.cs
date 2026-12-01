@@ -3,7 +3,7 @@ using ReactiveUI.SourceGenerators;
 
 namespace DataDeveloper.Data.Providers.PostgresSql;
 
-public partial class PostgresConnectionSettings : ConnectionSettings
+public partial class PostgresConnectionSettings : ServerConnectionSettings
 {
     [Reactive] private string _server = string.Empty;
     [Reactive] private string _database = string.Empty;

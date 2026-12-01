@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
@@ -130,6 +131,25 @@ public class DialogService : IDialogService
                 },
                 FilePickerFileTypes.All
             }
+        });
+
+        return files.FirstOrDefault()?.TryGetLocalPath();
+    }
+
+    public async Task<string?> ShowOpenPrivateKeyFileAsync(string? title = null)
+    {
+        var owner = GetOwnerWindow();
+        var sshFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh");
+        var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title ?? "Select private key file...",
+            AllowMultiple = false,
+            // The folder is hidden on most systems, so start there.
+            SuggestedStartLocation = Directory.Exists(sshFolder)
+                ? await owner.StorageProvider.TryGetFolderFromPathAsync(sshFolder)
+                : null,
+            // Private keys usually have no extension.
+            FileTypeFilter = new List<FilePickerFileType> { FilePickerFileTypes.All }
         });
 
         return files.FirstOrDefault()?.TryGetLocalPath();

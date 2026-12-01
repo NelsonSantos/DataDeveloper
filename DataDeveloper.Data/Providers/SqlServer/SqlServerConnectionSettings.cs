@@ -3,7 +3,7 @@ using ReactiveUI.SourceGenerators;
 
 namespace DataDeveloper.Data.Providers.SqlServer;
 
-public partial class SqlServerConnectionSettings : ConnectionSettings
+public partial class SqlServerConnectionSettings : ServerConnectionSettings
 {
     [Reactive] private string _server = string.Empty;
     [Reactive] private string _database = string.Empty;
