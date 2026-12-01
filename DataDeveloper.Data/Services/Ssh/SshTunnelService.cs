@@ -5,13 +5,15 @@ public sealed class SshTunnelService : ISshTunnelService
     private const string Loopback = "127.0.0.1";
 
     private readonly ISshTunnelClientFactory _clientFactory;
+    private readonly ISshHostKeyVerifier _hostKeyVerifier;
     private readonly Dictionary<SshTunnelRequest, Tunnel> _tunnels = new();
     private readonly object _sync = new();
     private bool _isDisposed;
 
-    public SshTunnelService(ISshTunnelClientFactory clientFactory)
+    public SshTunnelService(ISshTunnelClientFactory clientFactory, ISshHostKeyVerifier hostKeyVerifier)
     {
         _clientFactory = clientFactory;
+        _hostKeyVerifier = hostKeyVerifier;
     }
 
     public async Task<ISshTunnelLease> AcquireAsync(SshTunnelRequest request, CancellationToken cancellationToken = default)
@@ -25,7 +27,7 @@ public sealed class SshTunnelService : ISshTunnelService
             ObjectDisposedException.ThrowIf(_isDisposed, this);
 
             if (!_tunnels.TryGetValue(request, out tunnel!))
-                _tunnels[request] = tunnel = new Tunnel(request, _clientFactory);
+                _tunnels[request] = tunnel = new Tunnel(request, _clientFactory, _hostKeyVerifier);
 
             tunnel.LeaseCount++;
         }
@@ -104,6 +106,7 @@ public sealed class SshTunnelService : ISshTunnelService
     private sealed class Tunnel
     {
         private readonly ISshTunnelClientFactory _clientFactory;
+        private readonly ISshHostKeyVerifier _hostKeyVerifier;
         // Serializes opening, so concurrent users of a tunnel create a single SSH session.
         private readonly SemaphoreSlim _openGate = new(1, 1);
         private readonly CancellationTokenSource _closing = new();
@@ -111,10 +114,12 @@ public sealed class SshTunnelService : ISshTunnelService
         private ISshTunnelClient? _client;
         private bool _isClosed;
 
-        public Tunnel(SshTunnelRequest request, ISshTunnelClientFactory clientFactory)
+        public Tunnel(
+            SshTunnelRequest request, ISshTunnelClientFactory clientFactory, ISshHostKeyVerifier hostKeyVerifier)
         {
             Request = request;
             _clientFactory = clientFactory;
+            _hostKeyVerifier = hostKeyVerifier;
         }
 
         public SshTunnelRequest Request { get; }
@@ -186,6 +191,21 @@ public sealed class SshTunnelService : ISshTunnelService
         }
 
         private async Task<ISshTunnelClient> OpenClientAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await OpenOnLocalPortAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (SshTunnelException exception)
+                when (exception is { Error: SshTunnelError.HostKeyRejected, HostKey: not null })
+            {
+                // Throws unless the key becomes trusted. Only one new attempt: a second refusal is reported.
+                await _hostKeyVerifier.ResolveUntrustedAsync(exception.HostKey, cancellationToken).ConfigureAwait(false);
+                return await OpenOnLocalPortAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<ISshTunnelClient> OpenOnLocalPortAsync(CancellationToken cancellationToken)
         {
             try
             {

@@ -98,7 +98,9 @@ public partial class App : Application
         services.AddSingleton<IRecentConnectionsService, RecentConnectionsService>();
         services.AddSingleton<ISessionTabStore, SessionTabStore>();
         services.AddSingleton<DatabaseProviderFactoryService>();
-        services.AddSingleton<ISshHostKeyVerifier, RejectAllSshHostKeyVerifier>();
+        services.AddSingleton<ISshHostKeyStore, SqliteSshHostKeyStore>();
+        services.AddSingleton<ISshHostKeyPrompt, SshHostKeyDialogPrompt>();
+        services.AddSingleton<ISshHostKeyVerifier, SshKnownHostsVerifier>();
         services.AddSingleton<ISshTunnelClientFactory, SshNetTunnelClientFactory>();
         services.AddSingleton<ISshTunnelService, SshTunnelService>();
         services.AddSingleton<ICliProcessRunner, CliProcessRunner>();
