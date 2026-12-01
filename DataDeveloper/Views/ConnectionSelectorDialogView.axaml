@@ -195,7 +195,7 @@
                     </StackPanel>
                 </Border>
 
-                <TabControl>
+                <TabControl SelectedIndex="{Binding SelectedEditorTabIndex, Mode=TwoWay}">
                     <TabControl.Styles>
                         <Style Selector="TabItem">
                             <Setter Property="FontSize" Value="13" />
@@ -303,6 +303,97 @@
                                          Focusable="{Binding IsEditing}"
                                          PasswordChar="*" />
                             </Grid>
+                        </StackPanel>
+                    </TabItem>
+
+                    <TabItem Header="SSH tunnel" IsVisible="{Binding ShowsSshTunnel}">
+                        <StackPanel Spacing="8" Margin="0,15,0,15">
+                            <CheckBox Content="Connect through an SSH tunnel"
+                                      IsChecked="{Binding SelectedSshTunnel.Enabled, Mode=TwoWay}"
+                                      IsEnabled="{Binding IsEditing}" />
+
+                            <TextBlock Text="{Binding SecureStorageWarningMessage}"
+                                       FontSize="11"
+                                       Foreground="IndianRed"
+                                       TextWrapping="Wrap"
+                                       IsVisible="{Binding IsSecureStorageUnavailable}" />
+
+                            <StackPanel Spacing="8"
+                                        IsEnabled="{Binding SelectedSshTunnel.Enabled, FallbackValue=False}">
+                                <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="3*,1*" ColumnSpacing="10" RowSpacing="8">
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="SSH host" />
+                                    <TextBox Grid.Row="1" Grid.Column="0"
+                                             Text="{Binding SelectedSshTunnel.Host, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             IsReadOnly="{Binding !IsEditing}" />
+
+                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="SSH port" />
+                                    <TextBox Grid.Row="1" Grid.Column="1"
+                                             Text="{Binding SelectedSshTunnel.Port, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             IsReadOnly="{Binding !IsEditing}" />
+                                </Grid>
+
+                                <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,*" ColumnSpacing="10" RowSpacing="8">
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="SSH user" />
+                                    <TextBox Grid.Row="1" Grid.Column="0"
+                                             Text="{Binding SelectedSshTunnel.User, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             IsReadOnly="{Binding !IsEditing}" />
+
+                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="SSH authentication" />
+                                    <ComboBox Grid.Row="1" Grid.Column="1"
+                                              HorizontalAlignment="Stretch"
+                                              ItemsSource="{Binding SshAuthenticationModes}"
+                                              SelectedItem="{Binding SelectedSshAuthenticationOption, Mode=TwoWay}"
+                                              IsEnabled="{Binding IsEditing}">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding DisplayName}" />
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
+                                </Grid>
+
+                                <StackPanel Spacing="8" IsVisible="{Binding UsesSshPassword}">
+                                    <TextBlock Text="SSH password" />
+                                    <TextBox Text="{Binding SelectedSshTunnel.Password, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             PlaceholderText="{Binding SshPasswordWatermark}"
+                                             IsReadOnly="{Binding !IsEditing}"
+                                             IsHitTestVisible="{Binding IsEditing}"
+                                             Focusable="{Binding IsEditing}"
+                                             PasswordChar="*" />
+                                </StackPanel>
+
+                                <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="3*,Auto,2*" ColumnSpacing="8" RowSpacing="8"
+                                      IsVisible="{Binding UsesSshPrivateKey}">
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Private key file" />
+                                    <TextBox Grid.Row="1" Grid.Column="0"
+                                             Text="{Binding SelectedSshTunnel.PrivateKeyPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             IsReadOnly="{Binding !IsEditing}" />
+                                    <Button Grid.Row="1" Grid.Column="1"
+                                            Content="..."
+                                            ToolTip.Tip="Select private key file"
+                                            Command="{Binding SelectPrivateKeyFileCommand}" />
+
+                                    <TextBlock Grid.Row="0" Grid.Column="2" Text="Passphrase" />
+                                    <TextBox Grid.Row="1" Grid.Column="2"
+                                             Text="{Binding SelectedSshTunnel.Passphrase, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                             PlaceholderText="{Binding SshPassphraseWatermark}"
+                                             IsReadOnly="{Binding !IsEditing}"
+                                             IsHitTestVisible="{Binding IsEditing}"
+                                             Focusable="{Binding IsEditing}"
+                                             PasswordChar="*" />
+                                </Grid>
+                            </StackPanel>
+
+                            <TextBlock Text="The server and port on the Connection tab are reached from the SSH server, so 'localhost' there means the SSH server itself."
+                                       FontSize="11"
+                                       Foreground="DarkGoldenrod"
+                                       TextWrapping="Wrap" />
+
+                            <TextBlock Text="A named SQL Server instance needs its port in the server field: server\instance,port."
+                                       FontSize="11"
+                                       Foreground="DarkGoldenrod"
+                                       TextWrapping="Wrap"
+                                       IsVisible="{Binding ShowsNamedInstanceTunnelHint}" />
                         </StackPanel>
                     </TabItem>
 

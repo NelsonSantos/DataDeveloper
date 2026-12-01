@@ -18,6 +18,9 @@ public interface IDatabaseProvider
     Task<IDisposable?> KeepTunnelOpenAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IDisposable?>(null);
 
+    /// <summary>What is missing or unusable in the SSH tunnel settings. Null when they can be used, or are off.</summary>
+    string? GetTunnelSettingsError() => null;
+
     Task<TestConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<string>> GetAvailableDatabaseNamesAsync(CancellationToken cancellationToken = default);
 }

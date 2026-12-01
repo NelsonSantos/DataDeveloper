@@ -20,7 +20,7 @@ using Xunit;
 
 namespace DataDeveloper.Tests;
 
-public class ConnectionSelectorViewModelTests
+public partial class ConnectionSelectorViewModelTests
 {
     private sealed class FakeConnectionSettingsRepository : IConnectionSettingsRepository
     {
@@ -125,11 +125,14 @@ public class ConnectionSelectorViewModelTests
     {
         public string? OpenDatabaseFileResult { get; set; }
         public string? CreateDatabaseFileResult { get; set; }
+        public string? OpenPrivateKeyFileResult { get; set; }
+        public List<string> DialogMessages { get; } = new();
         public string? SaveJsonFileResult { get; set; }
         public string? OpenJsonFileResult { get; set; }
 
         public Task<DialogResult> ShowDialogAsync(string message, string? title = null, DialogButtons buttons = DialogButtons.Ok, DialogIcon icon = DialogIcon.Info)
         {
+            DialogMessages.Add(message);
             var result = buttons switch
             {
                 DialogButtons.YesNo => DialogResult.Yes,
@@ -161,6 +164,8 @@ public class ConnectionSelectorViewModelTests
         public Task<string?> ShowOpenJsonFileDialogAsync(string? title = null) => Task.FromResult(OpenJsonFileResult);
 
         public Task<string?> ShowOpenImportFileAsync(string? title = null) => Task.FromResult<string?>(null);
+
+        public Task<string?> ShowOpenPrivateKeyFileAsync(string? title = null) => Task.FromResult(OpenPrivateKeyFileResult);
 
         public Task<string?> ShowSaveExportFileDialogAsync(GridExportFormat format, string? suggestedName = null, string? title = null) => Task.FromResult<string?>(null);
     }
