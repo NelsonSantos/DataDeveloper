@@ -32,10 +32,20 @@
 ## Git safety
 - When asked to delete a branch, delete the local branch only by default.
 - Do not delete remote branches on GitHub unless the user explicitly asks to remove the remote branch too.
-- Every change must be made on its own branch named `feature/<feature-name>`. Do not commit or push directly to `main`.
+- Every change must be made on its own branch named `feature/<feature-name>`, except in milestones that follow the "Issue and milestone workflow" branch names. Do not commit or push directly to `main`.
 
 ## Pull requests
 - Every pull request that resolves an issue must include `Closes #<issue-id>` in its description, where `<issue-id>` is the number of the issue. Add one `Closes` line per resolved issue.
+
+## Issue and milestone workflow
+- Applies to milestones with two or more issues. A single issue or urgent fix uses `feature/<feature-name>` and targets `main`.
+- Update `main`, create the base branch `feature/<feature-name>-dev` from it, and push it.
+- Create each issue branch `feature/<feature-name>/<issue-number>-<slug>` from the up-to-date base, following issue dependencies.
+- Implement with tests and leave the changes uncommitted until the user has validated them.
+- After validation, run `dotnet build` and then `dotnet test`, commit, and open a pull request targeting the base branch. CI does not run on these pull requests, so report the local results in the description.
+- Never merge pull requests; the user merges them. Start a dependent issue only after its dependencies are merged into the base.
+- When all issues are done, merge `main` into the base, validate again, check the documentation, and open a pull request from the base to `main` with one `Closes #<issue-id>` line per issue. GitHub only closes issues automatically from pull requests that target `main`.
+- After the user merges it, check that the milestone has no open issues, close the milestone, update local `main`, and delete local branches only.
 
 ## Releases
 - Use `scripts/create-release.sh <version>` to cut a release (e.g. `./scripts/create-release.sh 26.0731.0`). It creates and pushes the version tag, waits for the GitHub Release to be published, and updates its notes.
