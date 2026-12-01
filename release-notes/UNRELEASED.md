@@ -45,8 +45,39 @@
   - The MySQL column and routine parameter statements now report `-1`, which the app already treats as unbounded, for lengths above `int.MaxValue`. Null parameter lengths still become 0.
   - Only MySQL is changed.
 - **#88 docs: define the issue and milestone workflow** (https://github.com/NelsonSantos/DataDeveloper/pull/88)
+- **#89 feat: add SSH tunnel settings to saved connections** (https://github.com/NelsonSantos/DataDeveloper/pull/89)
+- **#90 feat: add the SSH tunnel service with local port forwarding** (https://github.com/NelsonSantos/DataDeveloper/pull/90)
+- **#91 feat: verify the SSH server host key before opening a tunnel** (https://github.com/NelsonSantos/DataDeveloper/pull/91)
+- **#92 feat: connect database providers through the SSH tunnel** (https://github.com/NelsonSantos/DataDeveloper/pull/92)
+- **#93 feat: edit the SSH tunnel in the connection dialog** (https://github.com/NelsonSantos/DataDeveloper/pull/93)
+  - New **SSH tunnel** tab in the connection editor, hidden for SQLite. Fields change with the authentication method, and the private key file has a file picker (starting in `~/.ssh`).
+  - Required tunnel settings are validated on Test connection, database list and Apply/OK, including the explicit port SQL Server named instances need.
+  - Tunnel failures are reported as "Could not open the SSH tunnel", apart from database failures.
+  - On save with the tunnel enabled, the secret of the unused authentication method is cleared. A disabled tunnel keeps its settings.
+- **#94 test: cover the SSH tunnel with integration tests and document it** (https://github.com/NelsonSantos/DataDeveloper/pull/94)
+  - The integration compose file gets an `ssh` service (Alpine + OpenSSH, published only on `127.0.0.1:2222`) in front of the test databases.
+  - New opt-in integration tests reach SQL Server, MySQL, PostgreSQL and Oracle through it with a password, an RSA key and an Ed25519 key with a passphrase: test connection, query, schema tree, database list, and reconnection after the tunnel closed. They also check that a wrong database password is reported apart from a tunnel failure, and that a wrong SSH password, a wrong passphrase and a refused host key are reported as tunnel errors.
+  - The databases are addressed by their compose service names, which do not resolve on the host, so a passing test proves the traffic went through the tunnel. The key pairs are created inside the container on each run: no private key is committed.
+  - The tests replace the global database services, so their xUnit collection has parallelization disabled.
+  - `README.md`: user-facing "SSH tunnel" section with the supported providers and limitations. `TESTS.md`: how to run the tunnel tests, plus a warning about local port forwards shadowing the test containers.
+- **#95 feat: SSH tunnel for database connections** (https://github.com/NelsonSantos/DataDeveloper/pull/95)
+  - Connect to SQL Server, Oracle, MySQL and PostgreSQL servers through an SSH tunnel opened by the app, with password or private key authentication. This is the **SSH tunnel** milestone.
+  - #77 Connection settings: SSH tunnel fields, secrets in the secure storage, persistence, export/import and duplication.
+  - #78 Tunnel service on SSH.NET, with a shared tunnel per endpoint and clear error kinds.
+  - #79 Host key verification: the app keeps its own trusted list, asks on first contact and blocks a changed key.
+  - #80 Providers connect through the tunnel (connections, database list, Test connection, schema and execution).
+  - #81 **SSH tunnel** tab in the connection dialog, with validation and tunnel errors reported apart from database errors. It also fixes a crash when the host key dialog was shown.
+  - #82 Opt-in integration tests with an SSH server in Docker, and the README and `TESTS.md` documentation.
+  - Limitations, documented in the README: no tunnel for SQLite, `~/.ssh/config`, SSH agents and jump hosts are not supported, SQL Server named instances need an explicit port, and Oracle RAC/SCAN is not supported.
 
 ## Included Commits
+- 543e2d3 Merge pull request #95 from NelsonSantos/feature/ssh-tunnel-dev
+- b0cf7d3 Merge pull request #94 from NelsonSantos/feature/ssh-tunnel/82-integration-tests-docs
+- e494d09 Merge pull request #93 from NelsonSantos/feature/ssh-tunnel/81-connection-dialog
+- 36dc1a5 Merge pull request #92 from NelsonSantos/feature/ssh-tunnel/80-provider-connections
+- 713241b Merge pull request #91 from NelsonSantos/feature/ssh-tunnel/79-host-key
+- dd3a7a1 Merge pull request #90 from NelsonSantos/feature/ssh-tunnel/78-tunnel-service
+- c247c29 Merge pull request #89 from NelsonSantos/feature/ssh-tunnel/77-settings
 - fea835e Merge pull request #88 from NelsonSantos/feature/milestone-workflow
 - 0f98580 Merge pull request #87 from NelsonSantos/feature/mysql-longtext-length
 - 7553e7a Merge pull request #86 from NelsonSantos/feature/update-vulnerable-packages
