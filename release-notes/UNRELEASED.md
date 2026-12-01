@@ -44,8 +44,10 @@
   - MySQL reports a length of 4294967295 for `LONGTEXT` and `LONGBLOB`, which does not fit the `int` `Length` of the models, so loading columns failed with `Error parsing column 2 (Length=4294967295 - Int64)`. This affected `select *` on such tables (the editability check reads the columns) and routines with these parameter types.
   - The MySQL column and routine parameter statements now report `-1`, which the app already treats as unbounded, for lengths above `int.MaxValue`. Null parameter lengths still become 0.
   - Only MySQL is changed.
+- **#88 docs: define the issue and milestone workflow** (https://github.com/NelsonSantos/DataDeveloper/pull/88)
 
 ## Included Commits
+- fea835e Merge pull request #88 from NelsonSantos/feature/milestone-workflow
 - 0f98580 Merge pull request #87 from NelsonSantos/feature/mysql-longtext-length
 - 7553e7a Merge pull request #86 from NelsonSantos/feature/update-vulnerable-packages
 - b078ee5 Merge pull request #85 from NelsonSantos/feature/ai-chat-try-again
