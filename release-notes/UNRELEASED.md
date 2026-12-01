@@ -39,8 +39,10 @@
   - Fixes the table structure being omitted from the next question after a failed call (also after a schema refresh): only structures sent with answered questions count as known.
   - The button is not kept after another message, a chat switch, clearing the chat or closing the app.
   - The Claude CLI records a failed question in its session (checked with a non-existent model), so on a retry the model sees it twice.
+- **#86 fix: update packages with known vulnerabilities** (https://github.com/NelsonSantos/DataDeveloper/pull/86)
 
 ## Included Commits
+- 7553e7a Merge pull request #86 from NelsonSantos/feature/update-vulnerable-packages
 - b078ee5 Merge pull request #85 from NelsonSantos/feature/ai-chat-try-again
 - 20e632c Merge pull request #84 from NelsonSantos/feature/ai-chat-clipboard-shortcuts
 - 4add114 Merge pull request #83 from NelsonSantos/feature/ai-response-language
