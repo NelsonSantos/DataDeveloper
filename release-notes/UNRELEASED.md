@@ -23,8 +23,15 @@
   - Only what comes from the AI is checked for now; extending it to what the user types and runs is tracked in `TODOS.md`.
   - Known limits (documented in the detector): it cannot tell how many rows a `WHERE` matches, and it does not see dynamic SQL, routine bodies or `MERGE ... DELETE`.
   - README and `TODOS.md` updated.
+- **#83 fix: keep the AI reply in the language of the user's message** (https://github.com/NelsonSantos/DataDeveloper/pull/83)
+  - A question in English with tables named in Portuguese (`teste`) was answered in Portuguese.
+  - The reply-language rule now opens the stable system prompt and says that table, column and file names, attachment comments and earlier messages are not a reason to switch language.
+  - When the table structure precedes the question, the question is now labelled `User message:`, so the block of identifiers is not read as the message whose language to follow.
+  - `TODOS.md` updated: a language setting in Preferences and app-built requests in the UI language stay as follow-ups.
+  - This is an instruction to the model, so it can still miss. Changing the system prompt also rebuilds its cache on the first call of each chat.
 
 ## Included Commits
+- 4add114 Merge pull request #83 from NelsonSantos/feature/ai-response-language
 - 233e2de Merge pull request #75 from NelsonSantos/feature/ai-destructive-sql-warning
 - 16c5c95 Merge pull request #74 from NelsonSantos/feature/ai-chat-panel
 - e947a7c Merge pull request #73 from NelsonSantos/feature/ai-chat-provider
