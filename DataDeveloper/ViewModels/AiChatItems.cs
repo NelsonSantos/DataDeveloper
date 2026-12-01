@@ -49,7 +49,7 @@ public sealed partial class AiMessageSegmentViewModel : ViewModelBase
     [Reactive] private bool _isConfirmingInsert;
 }
 
-public sealed class AiChatMessageViewModel : ViewModelBase
+public sealed partial class AiChatMessageViewModel : ViewModelBase
 {
     public AiChatMessageViewModel(
         AiChatRole role, string content, bool isError, Action<string>? insert, Func<string, string?>? assessRisk = null)
@@ -69,6 +69,9 @@ public sealed class AiChatMessageViewModel : ViewModelBase
     public bool IsAssistant => Role == AiChatRole.Assistant && !IsError;
     public string Author => IsUser ? "You" : IsError ? "Assistant (error)" : "Assistant";
     public System.Collections.Generic.IReadOnlyList<AiMessageSegmentViewModel> Segments { get; }
+
+    /// <summary>Sends the failed question again; set only on the error that ended the latest call.</summary>
+    [Reactive] private ReactiveCommand<Unit, Unit>? _retryCommand;
 }
 
 /// <summary>One usage window of the account ("Session (5h)") as listed in the usage popover.</summary>

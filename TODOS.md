@@ -61,5 +61,7 @@ Assistente de IA.
 - [x] Avisar antes de inserir no editor um SQL destrutivo sugerido pela IA (DROP, TRUNCATE, DELETE/UPDATE sem WHERE, ALTER TABLE ... DROP)
 - [ ] Estender o aviso de SQL destrutivo ao que o usuário digita e executa (hoje só vale para o que vem da IA)
 - [ ] Anexar definições de procedures, functions e views, e diagnósticos somente leitura (sessões bloqueadas, queries lentas, índices ausentes, planos) para os cinco bancos
+- [x] "Try again" no último erro (ou depois de Stop): reenvia a mesma mensagem e anexos sem duplicar; a estrutura que foi numa chamada sem resposta é enviada de novo
+- [ ] "Try again" depois de trocar de chat ou reabrir o app (os anexos da mensagem que falhou ficam só em memória); botão "Sign in" em erro de autenticação
 - [ ] Codex e Gemini CLI (PR C), anexo de imagens, janela flutuante e arrastar objetos do Schema Explorer para o chat
 - [ ] Porcentagem de uso da sessão e da semana: a CLI só informa estado e horário de reset, sem consumo

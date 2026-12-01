@@ -32,6 +32,9 @@ public interface IAiChatHistoryRepository
 
     void Append(Guid chatId, AiChatMessage message);
 
+    /// <summary>Removes the newest message when it is a question that got no answer, so it can be sent again.</summary>
+    void RemoveLastQuestion(Guid chatId);
+
     /// <summary>Removes the messages but keeps the conversation; the CLI session, which remembered them, is no longer valid.</summary>
     void Clear(Guid chatId);
 }

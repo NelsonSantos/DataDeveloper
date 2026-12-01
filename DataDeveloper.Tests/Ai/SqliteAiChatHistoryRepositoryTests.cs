@@ -42,6 +42,27 @@ public class SqliteAiChatHistoryRepositoryTests : IDisposable
     }
 
     [Fact]
+    public void RemoveLastQuestion_RemovesOnlyAnUnansweredQuestionOfThatChat()
+    {
+        var repository = CreateRepository();
+        var connectionId = Guid.NewGuid();
+        var chat = repository.CreateChat(connectionId);
+        var other = repository.CreateChat(connectionId);
+        var now = DateTime.UtcNow;
+        repository.Append(chat.Id, new AiChatMessage(AiChatRole.User, "answered", now));
+        repository.Append(chat.Id, new AiChatMessage(AiChatRole.Assistant, "answer", now));
+        repository.Append(chat.Id, new AiChatMessage(AiChatRole.User, "failed", now));
+        repository.Append(other.Id, new AiChatMessage(AiChatRole.User, "other", now));
+
+        repository.RemoveLastQuestion(chat.Id);
+        // The newest message is now an answer, which stays.
+        repository.RemoveLastQuestion(chat.Id);
+
+        Assert.Equal(["answered", "answer"], repository.LoadMessages(chat.Id).Select(m => m.Content));
+        Assert.Single(repository.LoadMessages(other.Id));
+    }
+
+    [Fact]
     public void Append_KeepsTheModelContentThatIncludesAttachments()
     {
         var repository = CreateRepository();

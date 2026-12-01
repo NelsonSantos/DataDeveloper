@@ -189,6 +189,19 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         transaction.Commit();
     }
 
+    public void RemoveLastQuestion(Guid chatId)
+    {
+        EnsureInitialized();
+
+        using var connection = OpenConnection();
+        Execute(connection, null, """
+                                  delete from ai_chat_message
+                                  where id = (select max(id) from ai_chat_message where chat_id = $id)
+                                    and role = $role;
+                                  """,
+            ("$id", chatId.ToString()), ("$role", (int)AiChatRole.User));
+    }
+
     public void Clear(Guid chatId)
     {
         EnsureInitialized();
