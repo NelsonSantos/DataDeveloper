@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using DataDeveloper.Core;
 using DataDeveloper.Enums;
 using DataDeveloper.Models;
@@ -21,7 +22,7 @@ public sealed class AppDialogViewModel : ViewModelBase
             Title = string.IsNullOrWhiteSpace(title) ? "Data Developer" : title,
             Message = message,
             IconGlyph = GetIconGlyph(icon),
-            IconBackground = new SolidColorBrush(Color.Parse(GetIconColor(icon))),
+            IconBackground = CreateIconBackground(icon),
             Buttons = CreateButtons(buttons)
         };
     }
@@ -33,10 +34,15 @@ public sealed class AppDialogViewModel : ViewModelBase
             Title = string.IsNullOrWhiteSpace(title) ? "Data Developer" : title,
             Message = message,
             IconGlyph = GetIconGlyph(icon),
-            IconBackground = new SolidColorBrush(Color.Parse(GetIconColor(icon))),
+            IconBackground = CreateIconBackground(icon),
             Buttons = buttons
         };
     }
+
+    // Immutable, because the view model can be created off the UI thread (e.g. to ask about an SSH host key), and
+    // a mutable brush belongs to the thread that created it: rendering it takes the app down.
+    private static IBrush CreateIconBackground(DialogIcon icon) =>
+        new ImmutableSolidColorBrush(Color.Parse(GetIconColor(icon)));
 
     private static IReadOnlyList<AppDialogButton> CreateButtons(DialogButtons buttons)
     {

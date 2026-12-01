@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Interfaces;
 using DataDeveloper.Data.Models;
 using DataDeveloper.Data.Services.Ssh;
@@ -109,6 +110,32 @@ public abstract class DatabaseProviderBase<TConnectionSettings> : IDatabaseProvi
         return lease;
     }
 
+    public string? GetTunnelSettingsError()
+    {
+        if (ActiveTunnel is not { } tunnel)
+            return null;
+
+        try
+        {
+            CreateTunnelRequest().Request.Validate();
+        }
+        catch (SshTunnelException e)
+        {
+            return e.Message;
+        }
+
+        // Only asked of the settings being edited: the service itself accepts whatever the server does.
+        return tunnel.AuthenticationMethod == SshAuthenticationMethod.Password && string.IsNullOrEmpty(tunnel.Password)
+            ? SshTunnelException.MessagePrefix + "the SSH password is required."
+            : null;
+    }
+
+    private (SshTunnelRequest Request, string Host, int Port) CreateTunnelRequest()
+    {
+        var (host, port) = GetTunnelTarget();
+        return (SshTunnelRequest.Create(ActiveTunnel!, host, port), host, port);
+    }
+
     public virtual Task<IReadOnlyList<string>> GetAvailableDatabaseNamesAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
 
@@ -169,8 +196,7 @@ public abstract class DatabaseProviderBase<TConnectionSettings> : IDatabaseProvi
                 SshTunnelError.InvalidSettings, "no tunnel service is available for this connection.");
         }
 
-        var (host, port) = GetTunnelTarget();
-        var request = SshTunnelRequest.Create(ActiveTunnel!, host, port);
+        var (request, host, port) = CreateTunnelRequest();
         var lease = await _tunnelService.AcquireAsync(request, cancellationToken).ConfigureAwait(false);
 
         return (lease, new SshTunnelEndpoint(lease.LocalHost, lease.LocalPort, host, port));

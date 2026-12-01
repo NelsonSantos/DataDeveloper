@@ -240,6 +240,8 @@ public sealed class ReleaseUpdateServiceTests
         public Task<string?> ShowOpenImportFileAsync(string? title = null)
             => Task.FromResult<string?>(null);
 
+        public Task<string?> ShowOpenPrivateKeyFileAsync(string? title = null) => Task.FromResult<string?>(null);
+
         public Task<string?> ShowSaveExportFileDialogAsync(GridExportFormat format, string? suggestedName = null, string? title = null)
             => Task.FromResult<string?>(null);
     }

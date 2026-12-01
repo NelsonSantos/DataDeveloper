@@ -1,3 +1,4 @@
+using Avalonia.Media;
 using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Services.Ssh;
 using DataDeveloper.Enums;
@@ -288,6 +289,24 @@ public class SshHostKeyVerificationTests : IDisposable
             Assert.Equal(DialogResult.Cancel, defaultButton.Result);
             Assert.True(defaultButton.IsCancel);
         });
+    }
+
+    /// <summary>The question comes from the thread opening the tunnel, but the dialog is drawn by the UI one.</summary>
+    [Fact]
+    public async Task Dialog_BuiltOffTheUiThread_UsesNoThreadBoundBrush()
+    {
+        var shown = new List<AppDialogViewModel>();
+        var prompt = new SshHostKeyDialogPrompt(viewModel =>
+        {
+            shown.Add(viewModel);
+            return Task.FromResult(DialogResult.Cancel);
+        });
+
+        await Task.Run(() => prompt.ConfirmNewHostKeyAsync(Key(1)));
+        await Task.Run(() => prompt.ConfirmForgetHostKeyAsync(Key(1), Key(9)));
+
+        Assert.Equal(2, shown.Count);
+        Assert.All(shown, viewModel => Assert.IsAssignableFrom<IImmutableBrush>(viewModel.IconBackground));
     }
 
     public void Dispose()
