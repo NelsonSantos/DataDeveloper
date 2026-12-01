@@ -34,7 +34,7 @@ public sealed class SchemaMetadataService
 
     public async Task<IReadOnlyList<DatabaseObjectModel>> ListObjectsAsync(DbObjectKind kind, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await OpenConnectionAsync(cancellationToken);
         var command = new CommandDefinition(_catalog.GetObjectListStatement(kind), cancellationToken: cancellationToken);
         return (await connection.QueryAsync<DatabaseObjectModel>(command)).ToList();
     }
@@ -44,7 +44,7 @@ public sealed class SchemaMetadataService
     /// </summary>
     public async Task<IReadOnlyList<ColumnModel>> GetColumnsAsync(DbObjectRef tableOrView, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await OpenConnectionAsync(cancellationToken);
         return await QueryTableAsync<ColumnModel>(connection, _catalog.GetColumnsStatement(), tableOrView, cancellationToken);
     }
 
@@ -65,8 +65,7 @@ public sealed class SchemaMetadataService
 
             try
             {
-                await using var connection = CreateConnection();
-                await connection.OpenAsync(cancellationToken);
+                await using var connection = await OpenConnectionAsync(cancellationToken);
                 if (!string.IsNullOrWhiteSpace(synonym.TargetDatabaseName))
                     await connection.ChangeDatabaseAsync(synonym.TargetDatabaseName, cancellationToken);
 
@@ -92,8 +91,7 @@ public sealed class SchemaMetadataService
 
         try
         {
-            await using var connection = CreateConnection();
-            await connection.OpenAsync(cancellationToken);
+            await using var connection = await OpenConnectionAsync(cancellationToken);
             await using var command = connection.CreateCommand();
             command.CommandText = $"select * from {name} where 1 = 0";
 
@@ -123,7 +121,7 @@ public sealed class SchemaMetadataService
 
     public async Task<IReadOnlyList<RoutineParameterModel>> GetRoutineParametersAsync(DatabaseObjectModel routine, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await OpenConnectionAsync(cancellationToken);
         var command = new CommandDefinition(
             _catalog.GetRoutineParametersStatement(),
             new { SpecificName = routine.SpecificName ?? routine.Name },
@@ -141,8 +139,7 @@ public sealed class SchemaMetadataService
         if (retrieval is null)
             return string.Empty;
 
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
 
         if (retrieval.SessionSetup is not null)
         {
@@ -168,8 +165,7 @@ public sealed class SchemaMetadataService
     /// </summary>
     public async Task<TableStructure> GetTableStructureAsync(DbObjectRef table, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
 
         return new TableStructure
         {
@@ -185,8 +181,7 @@ public sealed class SchemaMetadataService
     /// </summary>
     public async Task<TableKeys> GetTableKeysAsync(DbObjectRef table, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
 
         return new TableKeys
         {
@@ -201,8 +196,7 @@ public sealed class SchemaMetadataService
     /// </summary>
     public async Task<IReadOnlyList<IndexColumnModel>> GetIndexesAsync(DbObjectRef table, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
 
         var indexColumns = await QueryTableAsync<IndexColumnModel>(connection, _catalog.GetIndexesStatement(), table, cancellationToken);
         var uniqueConstraintNames = (await QueryTableAsync<UniqueConstraintColumnModel>(connection, _catalog.GetUniqueConstraintsStatement(), table, cancellationToken))
@@ -219,8 +213,7 @@ public sealed class SchemaMetadataService
     /// </summary>
     public async Task<IReadOnlyList<CheckConstraintModel>> GetCheckConstraintsAsync(DbObjectRef table, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
 
         var query = _catalog.GetCheckConstraintsQuery(connection.ServerVersion);
         if (query is null)
@@ -239,7 +232,7 @@ public sealed class SchemaMetadataService
     public async Task<IReadOnlyList<TriggerModel>> GetTriggersAsync(DbObjectRef table, CancellationToken cancellationToken = default)
     {
         var query = _catalog.GetTriggersQuery();
-        await using var connection = CreateConnection();
+        await using var connection = await OpenConnectionAsync(cancellationToken);
         var triggers = await QueryTableAsync<TriggerModel>(connection, query.Statement, table, cancellationToken);
 
         if (query.CompleteFromDefinition is not null)
@@ -273,8 +266,8 @@ public sealed class SchemaMetadataService
             : GetDdlAsync(databaseObject, cancellationToken);
     }
 
-    private DbConnection CreateConnection()
+    private Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
-        return (_databaseProvider ?? _connectionSettings.GetDatabaseProvider()).GetConnection();
+        return (_databaseProvider ?? _connectionSettings.GetDatabaseProvider()).OpenConnectionAsync(cancellationToken);
     }
 }

@@ -14,15 +14,17 @@ public class SchemaExplorerTests
 {
     private sealed class FakeDatabaseProvider : IDatabaseProvider
     {
-        public DbConnection GetConnection()
+        public Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken = default)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             connection.Open();
-            return connection;
+            return Task.FromResult<DbConnection>(connection);
         }
 
-        public TestConnectionResult TestConnection() => new(true, "ok");
-        public IReadOnlyList<string> GetAvailableDatabaseNames() => [];
+        public Task<TestConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TestConnectionResult(true, "ok"));
+        public Task<IReadOnlyList<string>> GetAvailableDatabaseNamesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
     }
 
     [Fact]

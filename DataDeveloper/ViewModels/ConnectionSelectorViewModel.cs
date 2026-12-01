@@ -240,7 +240,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
 
         await Task.Run(() => _connectionSettingsRepository.LoadPassword(SelectedConnection));
         var databaseProvider = _databaseProviderFactoryService.GetDatabaseProvider(SelectedConnection);
-        var result = databaseProvider.TestConnection();
+        var result = await databaseProvider.TestConnectionAsync();
         await _dialogService.ShowDialogAsync(
             result.Success ? result.ResultMessage : $"Could not connect to database\r\n\r\n{result.ResultMessage}",
             "Connection...",
@@ -858,7 +858,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
             await Task.Run(() => _connectionSettingsRepository.LoadPassword(SelectedConnection));
             SanitizeAuthenticationSensitiveFields(SelectedConnection);
             var databaseProvider = _databaseProviderFactoryService.GetDatabaseProvider(SelectedConnection);
-            var names = await Task.Run(() => databaseProvider.GetAvailableDatabaseNames());
+            var names = await databaseProvider.GetAvailableDatabaseNamesAsync();
             LoadAvailableDatabaseNames(GetCurrentDatabaseName(SelectedConnection), names);
         }
         catch (Exception ex)

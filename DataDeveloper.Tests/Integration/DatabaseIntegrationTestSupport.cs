@@ -173,8 +173,7 @@ internal static class DatabaseIntegrationTestSupport
         IReadOnlyDictionary<string, object?>? parameters = null)
     {
         var provider = connectionSettings.GetDatabaseProvider();
-        await using var connection = provider.GetConnection();
-        await connection.OpenAsync();
+        await using var connection = await provider.OpenConnectionAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.CommandType = CommandType.Text;
@@ -188,8 +187,7 @@ internal static class DatabaseIntegrationTestSupport
         IReadOnlyDictionary<string, object?>? parameters = null)
     {
         var provider = connectionSettings.GetDatabaseProvider();
-        await using var connection = provider.GetConnection();
-        await connection.OpenAsync();
+        await using var connection = await provider.OpenConnectionAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.CommandType = CommandType.Text;

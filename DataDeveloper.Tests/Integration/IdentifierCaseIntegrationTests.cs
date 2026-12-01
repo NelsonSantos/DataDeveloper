@@ -109,8 +109,7 @@ public class IdentifierCaseIntegrationTests
     // Mirrors TabDataGridViewModel: the driver's base table name (if any) and the result columns.
     private static async Task<(string? TableNameHint, List<string> Columns)> ReadResultSchemaAsync(IConnectionSettings settings, string select)
     {
-        await using var connection = settings.GetDatabaseProvider().GetConnection();
-        await connection.OpenAsync();
+        await using var connection = await settings.GetDatabaseProvider().OpenConnectionAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = select;
         await using var reader = await command.ExecuteReaderAsync();

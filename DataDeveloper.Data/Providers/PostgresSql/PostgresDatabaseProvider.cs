@@ -1,59 +1,44 @@
 using System.Data.Common;
 using DataDeveloper.Data.Services;
+using DataDeveloper.Data.Services.Ssh;
 using Npgsql;
 
 namespace DataDeveloper.Data.Providers.PostgresSql;
 
 public class PostgresDatabaseProvider : DatabaseProviderBase<PostgresConnectionSettings>
 {
-    public PostgresDatabaseProvider(PostgresConnectionSettings connectionSettings)
-        : base(connectionSettings)
+    public PostgresDatabaseProvider(PostgresConnectionSettings connectionSettings, ISshTunnelService? tunnelService = null)
+        : base(connectionSettings, tunnelService)
     {
     }
 
-    public override DbConnection GetConnection()
+    protected override string? DefaultDatabaseName => ConnectionSettings.Database;
+
+    protected override (string Host, int Port) GetTunnelTarget() => (ConnectionSettings.Server, ConnectionSettings.Port);
+
+    protected override DbConnection CreateConnection(string connectionString) => new NpgsqlConnection(connectionString);
+
+    public override Task<IReadOnlyList<string>> GetAvailableDatabaseNamesAsync(CancellationToken cancellationToken = default) =>
+        QueryDatabaseNamesAsync(
+            "postgres",
+            """
+            select datname
+            from pg_database
+            where datallowconn
+              and not datistemplate
+            order by datname;
+            """,
+            cancellationToken);
+
+    public override string BuildConnectionString(string? databaseName, SshTunnelEndpoint? tunnel = null)
     {
         var connectionStringBuilder = new NpgsqlConnectionStringBuilder
         {
-            Host = ConnectionSettings.Server,
-            Database = ConnectionSettings.Database,
+            Host = tunnel?.LocalHost ?? ConnectionSettings.Server,
+            Database = databaseName,
             Username = ConnectionSettings.User,
             Password = ConnectionSettings.Password,
-            Port = ConnectionSettings.Port,
-            SslMode = GetSslMode()
-        };
-
-        return new NpgsqlConnection(connectionStringBuilder.ConnectionString);
-    }
-
-    public override IReadOnlyList<string> GetAvailableDatabaseNames()
-    {
-        using var connection = new NpgsqlConnection(BuildConnectionString("postgres"));
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-                              select datname
-                              from pg_database
-                              where datallowconn
-                                and not datistemplate
-                              order by datname;
-                              """;
-        using var reader = command.ExecuteReader();
-        var names = new List<string>();
-        while (reader.Read())
-            names.Add(reader.GetString(0));
-        return names;
-    }
-
-    private string BuildConnectionString(string? databaseName)
-    {
-        var connectionStringBuilder = new NpgsqlConnectionStringBuilder
-        {
-            Host = ConnectionSettings.Server,
-            Database = string.IsNullOrWhiteSpace(databaseName) ? "postgres" : databaseName,
-            Username = ConnectionSettings.User,
-            Password = ConnectionSettings.Password,
-            Port = ConnectionSettings.Port,
+            Port = tunnel?.LocalPort ?? ConnectionSettings.Port,
             SslMode = GetSslMode()
         };
 
