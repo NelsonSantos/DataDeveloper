@@ -55,7 +55,8 @@ Npgsql 10. O projeto está no Npgsql 9. No 10, as colunas `date` e `time` do Pos
 
 Assistente de IA.
 
-- [ ] Idioma da resposta: com uma pergunta em inglês e tabelas com nomes em português (`teste`), o modelo respondeu em português. Reforçar a regra do prompt fixo (idioma da última mensagem, ignorando nomes de tabelas, colunas e anexos) e validar na CLI; avaliar uma configuração de idioma nas Preferências e pedidos prontos do app (Explain, Fix, Optimize, erro) no idioma da interface
+- [x] Idioma da resposta: a regra passou a abrir o prompt fixo e a mensagem do usuário ganhou o rótulo `User message:` quando vai depois da estrutura das tabelas. Na CLI, a pergunta em inglês com tabelas `teste` foi de 0/4 para 7/8 respostas em inglês, e a pergunta em português continuou em português (4/4); é uma regra para o modelo, então ainda pode errar
+- [ ] Idioma da resposta, se ainda errar: configuração de idioma nas Preferências e pedidos prontos do app (Explain, Fix, Optimize, erro) no idioma da interface
 - [ ] Anexar arquivos e imagens na pasta da conexão (`ai-sessions/<id>`) com `Read` restrito, validando que a restrição se mantém
 - [x] Avisar antes de inserir no editor um SQL destrutivo sugerido pela IA (DROP, TRUNCATE, DELETE/UPDATE sem WHERE, ALTER TABLE ... DROP)
 - [ ] Estender o aviso de SQL destrutivo ao que o usuário digita e executa (hoje só vale para o que vem da IA)

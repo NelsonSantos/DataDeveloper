@@ -218,7 +218,7 @@ public class AiChatViewModelTests : IDisposable
         await viewModel.AskAsync("and which Orders are late?");
 
         Assert.Contains("--no-session-persistence", _runner.Requests[1].Arguments);
-        Assert.EndsWith("Table Orders:\n  - id int, primary key, not null\n  - amount decimal\n\nand which Orders are late?", _runner.Requests[1].StandardInput!.Replace("\r\n", "\n"));
+        Assert.EndsWith("Table Orders:\n  - id int, primary key, not null\n  - amount decimal\n\nUser message:\nand which Orders are late?", _runner.Requests[1].StandardInput!.Replace("\r\n", "\n"));
     }
 
     [Fact]

@@ -7,6 +7,7 @@ public sealed record AiTextAttachment(string Name, string Content);
 public static class AiPromptComposer
 {
     public const int MaxAttachmentCharacters = 60_000;
+    public const string UserMessageLabel = "User message:";
 
     /// <summary>
     /// Appends text attachments (as fenced blocks, truncated when huge) to the user's message, after the structure of the
@@ -19,7 +20,11 @@ public static class AiPromptComposer
 
         var builder = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(structureContext))
+        {
+            // The label keeps the structure (full of identifiers) from being read as the message whose language to follow.
             builder.AppendLine(structureContext.TrimEnd()).AppendLine();
+            builder.AppendLine(UserMessageLabel);
+        }
 
         builder.Append(userText);
         foreach (var attachment in attachments)
