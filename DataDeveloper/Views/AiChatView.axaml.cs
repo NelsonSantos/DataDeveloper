@@ -12,6 +12,7 @@ using Avalonia;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DataDeveloper.Data.Models;
+using DataDeveloper.Services;
 using DataDeveloper.ViewModels;
 
 namespace DataDeveloper.Views;
@@ -29,6 +30,17 @@ public partial class AiChatView : UserControl
         DraftBox.AddHandler(KeyDownEvent, OnDraftKeyDown, RoutingStrategies.Tunnel);
 
         BuildModelMenu();
+
+        GotFocus += OnDescendantGotFocus;
+    }
+
+    // The window's Cut/Copy/Paste/Undo shortcuts act on the last SQL editor or results grid. When focus moves to a text
+    // of the chat they have to let go, so that text handles its own clipboard. Buttons don't take them over: after
+    // "Insert in editor", Cmd/Ctrl+Z still undoes the insertion.
+    private void OnDescendantGotFocus(object? sender, FocusChangedEventArgs e)
+    {
+        if (e.Source is TextBox or SelectableTextBlock)
+            (this.TryGetParentWindow()?.DataContext as MainWindowViewModel)?.ClearActiveClipboardFocus();
     }
 
     protected override void OnDataContextChanged(System.EventArgs e)

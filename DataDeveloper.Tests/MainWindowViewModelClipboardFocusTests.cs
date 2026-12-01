@@ -161,6 +161,42 @@ public class MainWindowViewModelClipboardFocusTests
         return grid;
     }
 
+    [AvaloniaFact]
+    public void FocusingTheAiChatText_StopsEditorFromClaimingCutCopyPaste()
+    {
+        // Regression test: Cmd/Ctrl+C and V typed in the AI chat acted on the SQL editor.
+        var viewModel = CreateViewModel();
+        var editor = new TextEditor { Text = "select 1", SelectionStart = 0, SelectionLength = 8 };
+        var chat = new AiChatView();
+        var window = new Window { DataContext = viewModel, Content = chat, Width = 500, Height = 600 };
+        chat.DataContext = null;
+        window.Show();
+        viewModel.SetActiveEditor(editor, DatabaseType.SqlServer);
+
+        Assert.True(chat.FindControl<TextBox>("DraftBox")!.Focus());
+
+        Assert.False(viewModel.CanPaste);
+        Assert.False(viewModel.CanCopy);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void FocusingAButtonOfTheAiChat_KeepsTheEditorAsClipboardTarget()
+    {
+        var viewModel = CreateViewModel();
+        var editor = new TextEditor { Text = "select 1", SelectionStart = 0, SelectionLength = 8 };
+        var chat = new AiChatView();
+        var window = new Window { DataContext = viewModel, Content = chat, Width = 500, Height = 600 };
+        chat.DataContext = null;
+        window.Show();
+        viewModel.SetActiveEditor(editor, DatabaseType.SqlServer);
+
+        Assert.True(chat.FindControl<Button>("AddButton")!.Focus());
+
+        Assert.True(viewModel.CanPaste);
+        window.Close();
+    }
+
     private static MainWindowViewModel CreateViewModel() => new(new FakeServiceProvider());
 
     private sealed class FakeServiceProvider : IServiceProvider
