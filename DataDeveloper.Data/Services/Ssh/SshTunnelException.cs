@@ -24,4 +24,7 @@ public sealed class SshTunnelException : Exception
     }
 
     public SshTunnelError Error { get; }
+
+    /// <summary>The refused key, when the failure is about it.</summary>
+    public SshHostKey? HostKey { get; init; }
 }

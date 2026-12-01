@@ -9,6 +9,14 @@ namespace DataDeveloper.Tests;
 
 public class SshTunnelServiceTests
 {
+    private sealed class RejectAllSshHostKeyVerifier : ISshHostKeyVerifier
+    {
+        public bool IsTrusted(SshHostKey hostKey) => false;
+
+        public Task ResolveUntrustedAsync(SshHostKey hostKey, CancellationToken cancellationToken) =>
+            throw new SshTunnelException(SshTunnelError.HostKeyRejected, "rejected by the test");
+    }
+
     private sealed class FakeClient : ISshTunnelClient
     {
         private readonly FakeClientFactory _factory;
@@ -67,7 +75,7 @@ public class SshTunnelServiceTests
     [Fact]
     public async Task Acquire_ReusesOneTunnel_ForEqualRequests()
     {
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
 
         using var first = await service.AcquireAsync(Request());
         using var second = await service.AcquireAsync(Request());
@@ -81,7 +89,7 @@ public class SshTunnelServiceTests
     public async Task Acquire_OpensASingleSession_ForConcurrentCallers()
     {
         _factory.OpenGate = new TaskCompletionSource();
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
 
         var pending = Enumerable.Range(0, 5).Select(_ => service.AcquireAsync(Request())).ToList();
         _factory.OpenGate.SetResult();
@@ -94,7 +102,7 @@ public class SshTunnelServiceTests
     [Fact]
     public async Task Acquire_OpensSeparateTunnels_ForDifferentEndpoints()
     {
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
 
         using var first = await service.AcquireAsync(Request("a.internal"));
         using var second = await service.AcquireAsync(Request("b.internal"));
@@ -106,7 +114,7 @@ public class SshTunnelServiceTests
     [Fact]
     public async Task Release_ClosesTheTunnel_OnlyAfterTheLastLease()
     {
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         var first = await service.AcquireAsync(Request());
         var second = await service.AcquireAsync(Request());
         var client = Assert.Single(_factory.Clients);
@@ -125,7 +133,7 @@ public class SshTunnelServiceTests
     [Fact]
     public async Task EnsureOpen_ReopensADroppedTunnel_OnTheSameLocalPort()
     {
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         using var lease = await service.AcquireAsync(Request());
         var port = lease.LocalPort;
         _factory.Clients[0].IsOpen = false;
@@ -141,7 +149,7 @@ public class SshTunnelServiceTests
     [Fact]
     public async Task EnsureOpen_UsesAnotherPort_WhenThePreviousOneWasTaken()
     {
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         using var lease = await service.AcquireAsync(Request());
         var port = lease.LocalPort;
         _factory.Clients[0].IsOpen = false;
@@ -158,7 +166,7 @@ public class SshTunnelServiceTests
     public async Task Acquire_ReportsTheFailure_AndCanBeRetried()
     {
         _factory.Failure = _ => SshTunnelError.AuthenticationFailed;
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
 
         var exception = await Assert.ThrowsAsync<SshTunnelException>(() => service.AcquireAsync(Request()));
 
@@ -174,7 +182,7 @@ public class SshTunnelServiceTests
     [Fact]
     public async Task EnsureOpen_ReopensOnTheNextUse_AfterAFailedReconnection()
     {
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         using var lease = await service.AcquireAsync(Request());
         var port = lease.LocalPort;
         _factory.Clients[0].IsOpen = false;
@@ -192,7 +200,7 @@ public class SshTunnelServiceTests
     public async Task Acquire_Canceled_DoesNotKeepATunnel()
     {
         _factory.OpenGate = new TaskCompletionSource();
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         using var cancellation = new CancellationTokenSource();
 
         var pending = service.AcquireAsync(Request(), cancellation.Token);
@@ -205,7 +213,7 @@ public class SshTunnelServiceTests
     [Fact]
     public async Task Dispose_ClosesEveryTunnel_AndRefusesNewOnes()
     {
-        var service = new SshTunnelService(_factory);
+        var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         var first = await service.AcquireAsync(Request("a.internal"));
         await service.AcquireAsync(Request("b.internal"));
 
@@ -220,7 +228,7 @@ public class SshTunnelServiceTests
     public async Task Dispose_CancelsAnOpeningTunnel()
     {
         _factory.OpenGate = new TaskCompletionSource();
-        var service = new SshTunnelService(_factory);
+        var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         var pending = service.AcquireAsync(Request());
 
         service.Dispose();
@@ -238,7 +246,7 @@ public class SshTunnelServiceTests
     [InlineData("h", 22, "u", "db", 70000)]
     public async Task Acquire_RejectsIncompleteSettings(string host, int port, string user, string remoteHost, int remotePort)
     {
-        using var service = new SshTunnelService(_factory);
+        using var service = new SshTunnelService(_factory, new RejectAllSshHostKeyVerifier());
         var request = new SshTunnelRequest(
             host, port, user, SshAuthenticationMethod.Password, "", "", "", remoteHost, remotePort);
 

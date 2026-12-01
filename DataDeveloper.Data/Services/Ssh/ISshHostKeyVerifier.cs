@@ -5,11 +5,13 @@ public sealed record SshHostKey(string Host, int Port, string Algorithm, string 
 
 public interface ISshHostKeyVerifier
 {
+    /// <summary>Called during the SSH handshake, so it must answer without waiting for the user.</summary>
     bool IsTrusted(SshHostKey hostKey);
-}
 
-/// <summary>Fails closed: used until host keys can be confirmed by the user, so none is ever accepted silently.</summary>
-public sealed class RejectAllSshHostKeyVerifier : ISshHostKeyVerifier
-{
-    public bool IsTrusted(SshHostKey hostKey) => false;
+    /// <summary>
+    /// Called after a connection was refused because of its host key. Returns only if the key became trusted, so
+    /// that connecting can be tried again.
+    /// </summary>
+    /// <exception cref="SshTunnelException">The key stays untrusted.</exception>
+    Task ResolveUntrustedAsync(SshHostKey hostKey, CancellationToken cancellationToken);
 }

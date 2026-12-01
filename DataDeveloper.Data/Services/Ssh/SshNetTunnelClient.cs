@@ -31,7 +31,7 @@ internal sealed class SshNetTunnelClient : ISshTunnelClient
     private SshClient? _client;
     private ForwardedPortLocal? _forwardedPort;
     private volatile bool _hasFailed;
-    private bool _hostKeyRejected;
+    private SshHostKey? _rejectedHostKey;
 
     public SshNetTunnelClient(SshTunnelRequest request, int localPort, ISshHostKeyVerifier hostKeyVerifier)
     {
@@ -166,19 +166,23 @@ internal sealed class SshNetTunnelClient : ISshTunnelClient
     {
         // SSH.NET trusts the key unless told otherwise.
         e.CanTrust = false;
-        e.CanTrust = _hostKeyVerifier.IsTrusted(new SshHostKey(
-            _request.SshHost, _request.SshPort, e.HostKeyName, e.FingerPrintSHA256, e.HostKey));
-        _hostKeyRejected = !e.CanTrust;
+        var hostKey = new SshHostKey(
+            _request.SshHost, _request.SshPort, e.HostKeyName, e.FingerPrintSHA256, e.HostKey);
+        e.CanTrust = _hostKeyVerifier.IsTrusted(hostKey);
+        _rejectedHostKey = e.CanTrust ? null : hostKey;
     }
 
     private SshTunnelException TranslateConnectError(Exception exception)
     {
         var server = $"{_request.SshHost}:{_request.SshPort}";
 
-        if (_hostKeyRejected)
+        if (_rejectedHostKey is not null)
         {
             return new SshTunnelException(
-                SshTunnelError.HostKeyRejected, $"the host key of {server} is not trusted.", exception);
+                SshTunnelError.HostKeyRejected, $"the host key of {server} is not trusted.", exception)
+            {
+                HostKey = _rejectedHostKey
+            };
         }
 
         return exception switch
