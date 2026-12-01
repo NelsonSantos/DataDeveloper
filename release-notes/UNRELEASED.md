@@ -29,8 +29,14 @@
   - When the table structure precedes the question, the question is now labelled `User message:`, so the block of identifiers is not read as the message whose language to follow.
   - `TODOS.md` updated: a language setting in Preferences and app-built requests in the UI language stay as follow-ups.
   - This is an instruction to the model, so it can still miss. Changing the system prompt also rebuilds its cache on the first call of each chat.
+- **#84 fix: copy and paste in the AI chat and its popups** (https://github.com/NelsonSantos/DataDeveloper/pull/84)
+  - Copy and paste in the AI chat acted on the SQL editor, or did nothing.
+  - The window's Cut/Copy/Paste/Undo shortcuts stayed with the last SQL editor when focus moved to the chat. Focusing a text of the chat now releases them; focusing a button does not, so Cmd/Ctrl+Z still undoes an "Insert in editor".
+  - Popups (chat list rename, "Other model...", usage, table picker) are outside the panel's tree, so each one releases the shortcuts itself.
+  - A single-line box silently dropped a paste starting with a line break: the rename and model boxes now paste multi-line text as one line.
 
 ## Included Commits
+- 20e632c Merge pull request #84 from NelsonSantos/feature/ai-chat-clipboard-shortcuts
 - 4add114 Merge pull request #83 from NelsonSantos/feature/ai-response-language
 - 233e2de Merge pull request #75 from NelsonSantos/feature/ai-destructive-sql-warning
 - 16c5c95 Merge pull request #74 from NelsonSantos/feature/ai-chat-panel
