@@ -43,6 +43,29 @@ public partial class AiChatView : UserControl
             (this.TryGetParentWindow()?.DataContext as MainWindowViewModel)?.ClearActiveClipboardFocus();
     }
 
+    // Popups are outside this control's tree: neither their focus events nor their DataContext come from it.
+    private void PreparePopup(Control content)
+    {
+        content.DataContext = _viewModel;
+        content.RemoveHandler(GotFocusEvent, OnDescendantGotFocus);
+        content.AddHandler(GotFocusEvent, OnDescendantGotFocus);
+    }
+
+    // A single-line box silently drops a paste that starts with a line break (and cuts the rest at the first one), as
+    // text copied from the chat often has them: paste it as one line instead.
+    private async void OnPasteIntoSingleLine(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox box || TopLevel.GetTopLevel(box)?.Clipboard is not { } clipboard)
+            return;
+
+        e.Handled = true;
+        var text = await clipboard.TryGetTextAsync();
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        box.SelectedText = string.Join(" ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)).Trim();
+    }
+
     protected override void OnDataContextChanged(System.EventArgs e)
     {
         base.OnDataContextChanged(e);
@@ -156,7 +179,7 @@ public partial class AiChatView : UserControl
         if (sender is not Flyout { Content: Control content })
             return;
 
-        content.DataContext = _viewModel;
+        PreparePopup(content);
         (content as StackPanel)?.Children.OfType<TextBox>().FirstOrDefault()?.Focus();
     }
 
@@ -179,9 +202,8 @@ public partial class AiChatView : UserControl
 
     private void OnUsageOpened(object? sender, EventArgs e)
     {
-        // Flyout content lives outside this control's tree, so it doesn't inherit the DataContext.
         if (sender is Flyout { Content: Control content })
-            content.DataContext = _viewModel;
+            PreparePopup(content);
     }
 
     private async void OnOpenUsageClick(object? sender, RoutedEventArgs e)
@@ -195,11 +217,10 @@ public partial class AiChatView : UserControl
         if (_viewModel is null)
             return;
 
-        // Flyout content lives outside this control's tree, so it doesn't inherit the DataContext.
         if (sender is Flyout { Content: Control content } flyout)
         {
             _chatListFlyout = flyout;
-            content.DataContext = _viewModel;
+            PreparePopup(content);
         }
 
         _viewModel.RefreshChats();
@@ -280,9 +301,8 @@ public partial class AiChatView : UserControl
         if (_viewModel is null)
             return;
 
-        // Flyout content lives outside this control's tree, so it doesn't inherit the DataContext.
         if (sender is Flyout { Content: Control content })
-            content.DataContext = _viewModel;
+            PreparePopup(content);
 
         await _viewModel.LoadObjectChoicesAsync();
     }
