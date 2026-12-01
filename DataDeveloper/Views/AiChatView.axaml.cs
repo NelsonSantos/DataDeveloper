@@ -12,6 +12,7 @@ using Avalonia;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DataDeveloper.Data.Models;
+using DataDeveloper.Services;
 using DataDeveloper.ViewModels;
 
 namespace DataDeveloper.Views;
@@ -29,6 +30,40 @@ public partial class AiChatView : UserControl
         DraftBox.AddHandler(KeyDownEvent, OnDraftKeyDown, RoutingStrategies.Tunnel);
 
         BuildModelMenu();
+
+        GotFocus += OnDescendantGotFocus;
+    }
+
+    // The window's Cut/Copy/Paste/Undo shortcuts act on the last SQL editor or results grid. When focus moves to a text
+    // of the chat they have to let go, so that text handles its own clipboard. Buttons don't take them over: after
+    // "Insert in editor", Cmd/Ctrl+Z still undoes the insertion.
+    private void OnDescendantGotFocus(object? sender, FocusChangedEventArgs e)
+    {
+        if (e.Source is TextBox or SelectableTextBlock)
+            (this.TryGetParentWindow()?.DataContext as MainWindowViewModel)?.ClearActiveClipboardFocus();
+    }
+
+    // Popups are outside this control's tree: neither their focus events nor their DataContext come from it.
+    private void PreparePopup(Control content)
+    {
+        content.DataContext = _viewModel;
+        content.RemoveHandler(GotFocusEvent, OnDescendantGotFocus);
+        content.AddHandler(GotFocusEvent, OnDescendantGotFocus);
+    }
+
+    // A single-line box silently drops a paste that starts with a line break (and cuts the rest at the first one), as
+    // text copied from the chat often has them: paste it as one line instead.
+    private async void OnPasteIntoSingleLine(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox box || TopLevel.GetTopLevel(box)?.Clipboard is not { } clipboard)
+            return;
+
+        e.Handled = true;
+        var text = await clipboard.TryGetTextAsync();
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        box.SelectedText = string.Join(" ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)).Trim();
     }
 
     protected override void OnDataContextChanged(System.EventArgs e)
@@ -144,7 +179,7 @@ public partial class AiChatView : UserControl
         if (sender is not Flyout { Content: Control content })
             return;
 
-        content.DataContext = _viewModel;
+        PreparePopup(content);
         (content as StackPanel)?.Children.OfType<TextBox>().FirstOrDefault()?.Focus();
     }
 
@@ -167,9 +202,8 @@ public partial class AiChatView : UserControl
 
     private void OnUsageOpened(object? sender, EventArgs e)
     {
-        // Flyout content lives outside this control's tree, so it doesn't inherit the DataContext.
         if (sender is Flyout { Content: Control content })
-            content.DataContext = _viewModel;
+            PreparePopup(content);
     }
 
     private async void OnOpenUsageClick(object? sender, RoutedEventArgs e)
@@ -183,11 +217,10 @@ public partial class AiChatView : UserControl
         if (_viewModel is null)
             return;
 
-        // Flyout content lives outside this control's tree, so it doesn't inherit the DataContext.
         if (sender is Flyout { Content: Control content } flyout)
         {
             _chatListFlyout = flyout;
-            content.DataContext = _viewModel;
+            PreparePopup(content);
         }
 
         _viewModel.RefreshChats();
@@ -268,9 +301,8 @@ public partial class AiChatView : UserControl
         if (_viewModel is null)
             return;
 
-        // Flyout content lives outside this control's tree, so it doesn't inherit the DataContext.
         if (sender is Flyout { Content: Control content })
-            content.DataContext = _viewModel;
+            PreparePopup(content);
 
         await _viewModel.LoadObjectChoicesAsync();
     }

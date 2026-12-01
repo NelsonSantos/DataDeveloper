@@ -1,5 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using DataDeveloper.Data.Ai;
+using DataDeveloper.Data.Providers.SqLite;
+using DataDeveloper.Data.Services.Metadata;
 using System.Reactive.Threading.Tasks;
 using System.Threading;
 using System.Threading.Tasks;
@@ -159,6 +166,97 @@ public class MainWindowViewModelClipboardFocusTests
         var cell = grid.GetCellBoundsForTest(0, 0);
         grid.SelectCellAtLocalPointForTest(new Avalonia.Point(cell.X + 8, cell.Y + 8));
         return grid;
+    }
+
+    [AvaloniaFact]
+    public void FocusingTheAiChatText_StopsEditorFromClaimingCutCopyPaste()
+    {
+        // Regression test: Cmd/Ctrl+C and V typed in the AI chat acted on the SQL editor.
+        var viewModel = CreateViewModel();
+        var editor = new TextEditor { Text = "select 1", SelectionStart = 0, SelectionLength = 8 };
+        var chat = new AiChatView();
+        var window = new Window { DataContext = viewModel, Content = chat, Width = 500, Height = 600 };
+        chat.DataContext = null;
+        window.Show();
+        viewModel.SetActiveEditor(editor, DatabaseType.SqlServer);
+
+        Assert.True(chat.FindControl<TextBox>("DraftBox")!.Focus());
+
+        Assert.False(viewModel.CanPaste);
+        Assert.False(viewModel.CanCopy);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void FocusingAButtonOfTheAiChat_KeepsTheEditorAsClipboardTarget()
+    {
+        var viewModel = CreateViewModel();
+        var editor = new TextEditor { Text = "select 1", SelectionStart = 0, SelectionLength = 8 };
+        var chat = new AiChatView();
+        var window = new Window { DataContext = viewModel, Content = chat, Width = 500, Height = 600 };
+        chat.DataContext = null;
+        window.Show();
+        viewModel.SetActiveEditor(editor, DatabaseType.SqlServer);
+
+        Assert.True(chat.FindControl<Button>("AddButton")!.Focus());
+
+        Assert.True(viewModel.CanPaste);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task ChatListPopup_ReleasesTheEditorShortcuts_AndPastesMultilineTextAsOneLine()
+    {
+        // Regression test: in the rename box (inside a popup) paste went to the SQL editor, and text starting with a
+        // line break pasted nothing at all.
+        var folder = Directory.CreateTempSubdirectory("ai-rename").FullName;
+        var database = Path.Combine(folder, "state.db");
+        var history = new SqliteAiChatHistoryRepository(database);
+        var connection = new SqLiteConnectionSettings { Id = Guid.NewGuid() };
+        history.CreateChat(connection.Id, "old title");
+        var chatViewModel = new AiChatViewModel(
+            connection,
+            new AiProviderFactoryService(new CliProcessRunner()),
+            new SqliteAiSettingsRepository(database),
+            history,
+            new AiSqlContextBuilder(new SchemaMetadataAiSchemaSource(new SchemaMetadataService(connection)), DatabaseType.SqLite));
+
+        var viewModel = CreateViewModel();
+        var editor = new TextEditor { Text = "select 1", SelectionStart = 0, SelectionLength = 8 };
+        var chat = new AiChatView { DataContext = chatViewModel };
+        var window = new Window { Content = chat, Width = 500, Height = 600 };
+        window.Show();
+        window.DataContext = viewModel;
+        chat.DataContext = chatViewModel;
+
+        var picker = chat.GetVisualDescendants().OfType<Button>().First(button => button.Flyout is Flyout);
+        var flyout = (Flyout)picker.Flyout!;
+        flyout.ShowAt(picker);
+        Dispatcher.UIThread.RunJobs();
+        // Set directly: a command bound to a button would report back from a background thread in headless tests.
+        var item = chatViewModel.Chats.First();
+        item.EditTitle = item.Title;
+        item.IsEditing = true;
+        Dispatcher.UIThread.RunJobs();
+        var box = ((Control)flyout.Content!).GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "ChatRenameBox");
+        viewModel.SetActiveEditor(editor, DatabaseType.SqlServer);
+
+        Assert.True(box.Focus());
+        Assert.False(viewModel.CanPaste);
+
+        await TopLevel.GetTopLevel(box)!.Clipboard!.SetTextAsync("\nsales by\r\ncustomer\n");
+        box.SelectAll();
+        box.Paste();
+        for (var attempt = 0; attempt < 50 && box.Text == "old title"; attempt++)
+        {
+            await Task.Delay(20);
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        Assert.Equal("sales by customer", box.Text);
+        window.Close();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        Directory.Delete(folder, recursive: true);
     }
 
     private static MainWindowViewModel CreateViewModel() => new(new FakeServiceProvider());
