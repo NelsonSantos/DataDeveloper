@@ -30,7 +30,7 @@
                        TextWrapping="Wrap" />
             <CheckBox Content="Include passwords"
                       IsChecked="{Binding IncludePasswords, Mode=TwoWay}" />
-            <TextBlock Text="Passwords are stored in plain text inside the exported file. Only enable this if you trust where the file will be stored or shared."
+            <TextBlock Text="Passwords, including SSH passwords and key passphrases, are stored in plain text inside the exported file. Only enable this if you trust where the file will be stored or shared."
                        FontSize="11"
                        Foreground="IndianRed"
                        TextWrapping="Wrap"

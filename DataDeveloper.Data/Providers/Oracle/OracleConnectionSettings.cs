@@ -3,7 +3,7 @@ using ReactiveUI.SourceGenerators;
 
 namespace DataDeveloper.Data.Providers.Oracle;
 
-public partial class OracleConnectionSettings : ConnectionSettings
+public partial class OracleConnectionSettings : ServerConnectionSettings
 {
     [Reactive] private string _server = string.Empty;
     [Reactive] private string _database = string.Empty;
