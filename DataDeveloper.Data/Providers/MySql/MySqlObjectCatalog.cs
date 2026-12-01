@@ -134,7 +134,8 @@ public sealed partial class MySqlObjectCatalog : ObjectCatalog
         sb.AppendLine("select");
         sb.AppendLine("    c.column_name as `Name`,");
         sb.AppendLine("    c.data_type as `DataType`,");
-        sb.AppendLine("    c.character_maximum_length as `Length`,");
+        // LONGTEXT and LONGBLOB report 4294967295, above the int Length; -1 means unbounded.
+        sb.AppendLine("    case when c.character_maximum_length > 2147483647 then -1 else c.character_maximum_length end as `Length`,");
         sb.AppendLine("    c.numeric_precision as `Precision`,");
         sb.AppendLine("    c.numeric_scale as `Scale`,");
         sb.AppendLine("    case when c.is_nullable = 'YES' then 1 else 0 end as `IsNullable`,");
@@ -161,7 +162,7 @@ public sealed partial class MySqlObjectCatalog : ObjectCatalog
                select
                    coalesce(parameter_name, 'return') as Name,
                    data_type as DataType,
-                   coalesce(character_maximum_length, 0) as Length,
+                   coalesce(case when character_maximum_length > 2147483647 then -1 else character_maximum_length end, 0) as Length,
                    coalesce(numeric_precision, 0) as `Precision`,
                    coalesce(numeric_scale, 0) as `Scale`,
                    cast(1 as unsigned) as `IsNullable`,
