@@ -88,8 +88,7 @@ public class StatementExecutor : IStatementExecutor
                 }
 
                 var watcher = Stopwatch.StartNew();
-                var connection = _databaseProvider.GetConnection();
-                await connection.OpenAsync(cancellationToken);
+                var connection = await _databaseProvider.OpenConnectionAsync(cancellationToken);
                 var command = CreateCommand(connection, statement, parameters, commandTimeoutSeconds);
                 SetActiveCommand(command);
                 DbDataReader reader;
@@ -219,8 +218,7 @@ public class StatementExecutor : IStatementExecutor
         CancellationToken cancellationToken)
     {
         var results = new List<StatementResult>();
-        await using var connection = _databaseProvider.GetConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await _databaseProvider.OpenConnectionAsync(cancellationToken);
         await using var command = CreateCommand(connection, statement, parameters, commandTimeoutSeconds);
         SetActiveCommand(command);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -287,8 +285,7 @@ public class StatementExecutor : IStatementExecutor
         CancellationToken cancellationToken)
     {
         var watcher = Stopwatch.StartNew();
-        await using var connection = _databaseProvider.GetConnection();
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await _databaseProvider.OpenConnectionAsync(cancellationToken);
         await using var command = CreateCommand(connection, statement, parameters, commandTimeoutSeconds);
         SetActiveCommand(command);
         try
@@ -368,8 +365,7 @@ public class StatementExecutor : IStatementExecutor
         if (_transaction is not null && _transactionConnection is not null)
             return;
 
-        _transactionConnection = _databaseProvider.GetConnection();
-        await _transactionConnection.OpenAsync(cancellationToken);
+        _transactionConnection = await _databaseProvider.OpenConnectionAsync(cancellationToken);
         _transaction = await _transactionConnection.BeginTransactionAsync(cancellationToken);
     }
 

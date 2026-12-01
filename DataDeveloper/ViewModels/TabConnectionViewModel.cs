@@ -42,6 +42,8 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
     private readonly Subject<Unit> _sessionChangeTrigger = new();
     private readonly Dictionary<Guid, IDisposable> _editorAutosaveSubscriptions = new();
     private bool _autosaveSuspended;
+    private IDisposable? _tunnel;
+    private bool _isClosed;
 
     public TabConnectionViewModel(IConnectionSettings connectionSettings, bool canClose, IServiceProvider serviceProvider)
         : base(TabType.Connection, connectionSettings.Name, canClose, serviceProvider)
@@ -184,8 +186,7 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
             if (statements.Count == 0)
                 return true;
 
-            await using var connection = ConnectionSettings.GetDatabaseProvider().GetConnection();
-            await connection.OpenAsync();
+            await using var connection = await ConnectionSettings.GetDatabaseProvider().OpenConnectionAsync();
 
             foreach (var executableStatement in statements)
             {
@@ -222,8 +223,7 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
             if (statements.Count == 0)
                 return true;
 
-            await using var connection = ConnectionSettings.GetDatabaseProvider().GetConnection();
-            await connection.OpenAsync();
+            await using var connection = await ConnectionSettings.GetDatabaseProvider().OpenConnectionAsync();
             var transaction = await connection.BeginTransactionAsync();
             await using (transaction.ConfigureAwait(false))
             {
@@ -548,6 +548,7 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
     {
         try
         {
+            await KeepTunnelOpenAsync();
             await SchemaExplorer.InitializeSchemaNode();
             
             RootConnections.Clear();
@@ -558,6 +559,29 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
             RootConnections.Clear();
             await _dialogService.ShowMessageAsync(BuildConnectionErrorMessage(ex), "Connection error");
         }
+    }
+
+    /// <summary>Holds the SSH tunnel, if any, while the tab is open, so its operations share one session.</summary>
+    private async Task KeepTunnelOpenAsync()
+    {
+        if (_tunnel is not null || _isClosed)
+            return;
+
+        var tunnel = await ConnectionSettings.GetDatabaseProvider().KeepTunnelOpenAsync();
+
+        // The tab may have been closed, or another load may have got the tunnel, while this one was opening it.
+        if (_isClosed || _tunnel is not null)
+            tunnel?.Dispose();
+        else
+            _tunnel = tunnel;
+    }
+
+    /// <summary>Called once the tab is gone. Connections still in use keep the tunnel until they are closed.</summary>
+    public void ReleaseTunnel()
+    {
+        _isClosed = true;
+        _tunnel?.Dispose();
+        _tunnel = null;
     }
 
     private string BuildConnectionErrorMessage(Exception ex)

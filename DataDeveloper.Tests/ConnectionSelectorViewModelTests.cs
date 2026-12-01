@@ -174,9 +174,12 @@ public class ConnectionSelectorViewModelTests
             _databaseNames = databaseNames;
         }
 
-        public DbConnection GetConnection() => throw new NotSupportedException();
-        public TestConnectionResult TestConnection() => new(true, "ok");
-        public IReadOnlyList<string> GetAvailableDatabaseNames() => _databaseNames;
+        public Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<TestConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TestConnectionResult(true, "ok"));
+        public Task<IReadOnlyList<string>> GetAvailableDatabaseNamesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(_databaseNames);
     }
 
     private sealed class FakeDatabaseProviderFactoryService : DatabaseProviderFactoryService
