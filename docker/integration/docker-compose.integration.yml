@@ -88,6 +88,13 @@ services:
       retries: 10
       start_period: 60s
 
+  ssh:
+    build: ./ssh
+    image: datadeveloper-integration-ssh
+    container_name: datadeveloper-integration-ssh
+    ports:
+      - "127.0.0.1:2222:22"
+
 volumes:
   mysql_data:
   oracle_data:

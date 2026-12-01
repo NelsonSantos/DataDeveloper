@@ -44,7 +44,29 @@ RUN_DB_INTEGRATION_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.c
 
 SQLite integration coverage uses a temporary local database file and does not require Docker.
 
+Before running the suite, make sure nothing else listens on the published ports (`3307`, `5433`, `14333`, `1522`, `2222`). A local port forward such as `ssh -L 3307:...` takes precedence over the container on `localhost`, so the tests, which write to the database, would reach the forwarded server instead. Check with `lsof -nP -iTCP:3307 -sTCP:LISTEN`.
+
 Integration test classes that use the shared Docker databases belong to the `Database integration` xUnit collection (`[Collection(DatabaseIntegrationCollection.Name)]`), so they run one class at a time. They share the seeded tables: some write to `customers` while others create and drop tables with foreign keys to it, which deadlocks on Oracle (`ORA-00060`) and skews row counts when run in parallel. Add new database integration test classes to this collection.
+
+### SSH tunnel
+
+The compose file also builds and starts an SSH server (`datadeveloper-integration-ssh`, published only on `127.0.0.1:2222`, user `tunnel`). The first start downloads the Alpine base image and the OpenSSH package. To start only what the tunnel tests need, besides the databases:
+
+```bash
+docker compose -f docker/integration/docker-compose.integration.yml up -d --build ssh
+```
+
+Run only the tunnel tests:
+
+```bash
+RUN_DB_INTEGRATION_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.csproj --filter "FullyQualifiedName~SshTunnelIntegrationTests"
+```
+
+- The tunneled connections address each database by its compose service name (`mysql`, `postgres`, `sqlserver`, `oracle`), which does not resolve on the host, so a passing test proves the traffic went through the tunnel.
+- They cover password, RSA key and Ed25519 key with passphrase for SQL Server, MySQL, PostgreSQL and Oracle. The key pairs are created inside the container on each run, so no private key is committed.
+- The SSH credentials in `docker/integration/ssh/` are for these local tests only.
+- The tests replace the global database services, so their xUnit collection (`SSH tunnel integration`) has parallelization disabled.
+- To run a single provider, filter on its name too, for example `--filter "FullyQualifiedName~SshTunnelIntegrationTests&DisplayName~MySql"`.
 
 ## Continuous Integration
 
