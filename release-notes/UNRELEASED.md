@@ -40,8 +40,13 @@
   - The button is not kept after another message, a chat switch, clearing the chat or closing the app.
   - The Claude CLI records a failed question in its session (checked with a non-existent model), so on a retry the model sees it twice.
 - **#86 fix: update packages with known vulnerabilities** (https://github.com/NelsonSantos/DataDeveloper/pull/86)
+- **#87 fix: load MySQL LONGTEXT and LONGBLOB column and parameter lengths** (https://github.com/NelsonSantos/DataDeveloper/pull/87)
+  - MySQL reports a length of 4294967295 for `LONGTEXT` and `LONGBLOB`, which does not fit the `int` `Length` of the models, so loading columns failed with `Error parsing column 2 (Length=4294967295 - Int64)`. This affected `select *` on such tables (the editability check reads the columns) and routines with these parameter types.
+  - The MySQL column and routine parameter statements now report `-1`, which the app already treats as unbounded, for lengths above `int.MaxValue`. Null parameter lengths still become 0.
+  - Only MySQL is changed.
 
 ## Included Commits
+- 0f98580 Merge pull request #87 from NelsonSantos/feature/mysql-longtext-length
 - 7553e7a Merge pull request #86 from NelsonSantos/feature/update-vulnerable-packages
 - b078ee5 Merge pull request #85 from NelsonSantos/feature/ai-chat-try-again
 - 20e632c Merge pull request #84 from NelsonSantos/feature/ai-chat-clipboard-shortcuts
