@@ -226,6 +226,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
         duplicate.Id = Guid.NewGuid();
         duplicate.CredentialId = null;
         duplicate.LoadedPasswordSnapshot = null;
+        (duplicate as ServerConnectionSettings)?.SshTunnel.ResetSecretReferences();
         _allConnections.Add(duplicate);
         RefreshFilteredConnections();
         SelectedConnection = duplicate;
@@ -578,10 +579,10 @@ public class ConnectionSelectorViewModel : ViewModelBase
         SanitizeAuthenticationSensitiveFields(SelectedConnection);
         await Task.Run(() => _connectionSettingsRepository.LoadPassword(SelectedConnection));
 
-        if (!_secretStore.IsAvailable && !string.IsNullOrWhiteSpace(SelectedConnection.Password))
+        if (!_secretStore.IsAvailable && HasSecretsToStore(SelectedConnection))
         {
             await _dialogService.ShowDialogAsync(
-                $"{_secretStore.UnavailableReason}\n\nThe connection can be saved only after secure credential storage is available or the password field is left blank.",
+                $"{_secretStore.UnavailableReason}\n\nThe connection can be saved only after secure credential storage is available or the password fields are left blank.",
                 "Secure storage unavailable",
                 DialogButtons.Ok,
                 DialogIcon.Warning);
@@ -591,6 +592,11 @@ public class ConnectionSelectorViewModel : ViewModelBase
         await SaveConnectionAsync(SelectedConnection);
         return true;
     }
+
+    private static bool HasSecretsToStore(ConnectionSettings connectionSettings) =>
+        !string.IsNullOrWhiteSpace(connectionSettings.Password) ||
+        connectionSettings is ServerConnectionSettings { SshTunnel: var tunnel } &&
+        (!string.IsNullOrEmpty(tunnel.Password) || !string.IsNullOrEmpty(tunnel.Passphrase));
 
     private async Task SaveConnectionAsync(ConnectionSettings connectionSettings)
     {
