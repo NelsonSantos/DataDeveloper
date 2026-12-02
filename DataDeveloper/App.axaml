@@ -7,6 +7,7 @@
              xmlns:dock="using:Dock.Avalonia.Controls"
              xmlns:dockCore="using:Dock.Model.Core"
              xmlns:docking="clr-namespace:DataDeveloper.Docking"
+             xmlns:controls="clr-namespace:DataDeveloper.Controls"
              x:Class="DataDeveloper.App"
              Name="Data Developer"
              RequestedThemeVariant="Dark"
@@ -92,8 +93,23 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
+        <Style Selector="Button.toolbar-button">
+            <Setter Property="Margin" Value="4" />
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+
+        <Style Selector="TextBlock.toolbar-label">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+        </Style>
+
+        <Style Selector="controls|CompactToolbar:compact TextBlock.toolbar-label">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+
         <Style Selector="Window">
-            <Setter Property="Background" Value="#FF212121"></Setter>
+<Setter Property="Background" Value="#FF212121"></Setter>
         </Style>        
 
         <!-- Tab strips that overflow get a button listing all their tabs (Dock only scrolls them). -->

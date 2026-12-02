@@ -6,6 +6,7 @@
              xmlns:models="clr-namespace:DataDeveloper.Data.Models;assembly=DataDeveloper.Data"
              xmlns:behaviors="clr-namespace:DataDeveloper.Behaviors"
              xmlns:docking="clr-namespace:DataDeveloper.Docking"
+             xmlns:controls="clr-namespace:DataDeveloper.Controls"
              xmlns:templateSelectors="clr-namespace:DataDeveloper.TemplateSelectors"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
              xmlns:dock="using:Dock.Avalonia.Controls"
@@ -71,52 +72,46 @@
                             <Grid x:DataType="dockModel:Tool">
                             <ContentControl DataContext="{Binding ((appModels:ConnectionToolItem)Context).Connection}">
                             <Grid x:DataType="vm:TabConnectionViewModel" RowDefinitions="Auto,*">
-                                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Background="#3C3F41">
-                                    <Button 
-                                        Grid.Column="0"  
-                                        HorizontalAlignment="Right" 
-                                        Margin="4" 
-                                        Command="{Binding RefreshCommand}"
-                                        Background="Transparent">
-                                        <StackPanel Orientation="Horizontal" Spacing="5">
-                                            <TextBlock Text="&#xF0450;" Classes="MaterialIcon" VerticalAlignment="Center" />
-                                            <TextBlock FontSize="13" Text="Refresh" VerticalAlignment="Center" Margin="0,4,0,0" />
-                                        </StackPanel>
-                                    </Button>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left">
-                                        <Button
-                                            Margin="4"
-                                            Command="{Binding CreateTableCommand}"
-                                            CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
-                                            Background="Transparent">
-                                            <StackPanel Orientation="Horizontal" Spacing="5">
-                                                <TextBlock Text="&#xF0A75;" Classes="MaterialIcon" VerticalAlignment="Center" />
-                                                <TextBlock FontSize="13" Text="New table" VerticalAlignment="Center" Margin="0,4,0,0" />
-                                            </StackPanel>
-                                        </Button>
-                                        <Button
-                                            Margin="4"
-                                            Command="{Binding ImportFileCommand}"
-                                            CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
-                                            Background="Transparent">
-                                            <StackPanel Orientation="Horizontal" Spacing="5">
-                                                <TextBlock Text="&#xF0552;" Classes="MaterialIcon" VerticalAlignment="Center" />
-                                                <TextBlock FontSize="13" Text="Import file" VerticalAlignment="Center" Margin="0,4,0,0" />
-                                            </StackPanel>
-                                        </Button>
-                                    </StackPanel>
+                                <controls:CompactToolbar Grid.Row="0" Background="#3C3F41">
                                     <Button
-                                        Grid.Column="2"  
-                                        HorizontalAlignment="Right" 
-                                        Margin="4" 
-                                        Command="{Binding AddQueryEditorCommand}"
-                                        Background="Transparent">
+                                        Classes="toolbar-button"
+                                        Command="{Binding RefreshCommand}"
+                                        ToolTip.Tip="Refresh">
                                         <StackPanel Orientation="Horizontal" Spacing="5">
-                                            <TextBlock Text="&#xF09EE;" Classes="MaterialIcon" VerticalAlignment="Center" />
-                                            <TextBlock FontSize="13" Text="New query" VerticalAlignment="Center" Margin="0,4,0,0" />
+                                            <TextBlock Text="&#xF0450;" Classes="MaterialIcon" />
+                                            <TextBlock Classes="toolbar-label" Text="Refresh" />
                                         </StackPanel>
                                     </Button>
-                                </Grid>
+                                    <Button
+                                        Classes="toolbar-button"
+                                        Command="{Binding CreateTableCommand}"
+                                            CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
+                                        ToolTip.Tip="New table">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <TextBlock Text="&#xF0A75;" Classes="MaterialIcon" />
+                                            <TextBlock Classes="toolbar-label" Text="New table" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        Classes="toolbar-button"
+                                        Command="{Binding ImportFileCommand}"
+                                            CommandParameter="{Binding RelativeSource={RelativeSource Self}}"
+                                        ToolTip.Tip="Import file">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <TextBlock Text="&#xF0552;" Classes="MaterialIcon" />
+                                            <TextBlock Classes="toolbar-label" Text="Import file" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        Classes="toolbar-button"
+                                        Command="{Binding AddQueryEditorCommand}"
+                                        ToolTip.Tip="New query">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <TextBlock Text="&#xF09EE;" Classes="MaterialIcon" />
+                                            <TextBlock Classes="toolbar-label" Text="New query" />
+                                        </StackPanel>
+                                    </Button>
+                                </controls:CompactToolbar>
                                 <TreeView
                                     Grid.Row="1" 
                                     ItemsSource="{Binding RootConnections}">
