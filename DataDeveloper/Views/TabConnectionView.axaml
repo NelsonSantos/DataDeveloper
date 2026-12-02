@@ -170,7 +170,7 @@
                                         IsCollapsable="False"
                                         AllowedDropOperations="Fill"
                                         ItemContainerGenerator="{StaticResource DockItemGenerator}"
-                                        ItemsSource="{Binding #ConnectionRoot.((vm:TabConnectionViewModel)DataContext).QueryEditors}">
+                                        ItemsSource="{Binding #ConnectionRoot.((vm:TabConnectionViewModel)DataContext).DocumentTabs}">
                     <dockModel:DocumentDock.DocumentTemplate>
                         <dockModel:DocumentTemplate>
                             <!-- Dock rebuilds document content on every tab switch; TabTemplateSelector keeps one view
