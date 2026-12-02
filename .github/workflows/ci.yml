@@ -38,7 +38,7 @@ jobs:
         run: dotnet build DataDeveloper.sln --configuration Release --no-restore
       # Database integration tests stay skipped: they need RUN_DB_INTEGRATION_TESTS and the Docker databases.
       - name: Test
-        run: dotnet test DataDeveloper.sln --configuration Release --no-build --logger trx --results-directory TestResults --blame-hang-timeout 3m --blame-hang-dump-type none
+        run: dotnet test DataDeveloper.sln --configuration Release --no-build --logger trx --results-directory TestResults
       - name: Upload test results
         if: failure()
         uses: actions/upload-artifact@v5
