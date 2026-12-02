@@ -55,7 +55,7 @@ public sealed class TableDiagramLoadResult
 /// Reads the tables, columns and foreign keys of a database for a diagram, using the provider's
 /// catalog SQL through <see cref="SchemaMetadataService"/>.
 /// </summary>
-public sealed class TableDiagramLoader
+public class TableDiagramLoader
 {
     public const int DefaultMaxTables = 100;
 
@@ -86,7 +86,7 @@ public sealed class TableDiagramLoader
     /// nothing is read besides the list and the result says so; call <see cref="LoadAsync"/> with the
     /// tables to load them anyway.
     /// </summary>
-    public async Task<TableDiagramLoadResult> LoadSchemaAsync(
+    public virtual async Task<TableDiagramLoadResult> LoadSchemaAsync(
         TableDiagramLoadOptions? options = null,
         IProgress<TableDiagramProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -109,7 +109,7 @@ public sealed class TableDiagramLoader
     /// <summary>
     /// Loads the given tables with their columns and foreign keys.
     /// </summary>
-    public async Task<TableDiagram> LoadAsync(
+    public virtual async Task<TableDiagram> LoadAsync(
         IReadOnlyList<DbObjectRef> tables,
         IProgress<TableDiagramProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -135,7 +135,7 @@ public sealed class TableDiagramLoader
     /// Loads a table with the tables it references and the tables that reference it. Finding the
     /// second group takes reading the foreign keys of every table of the connection.
     /// </summary>
-    public async Task<TableDiagram> LoadRelatedAsync(
+    public virtual async Task<TableDiagram> LoadRelatedAsync(
         DbObjectRef table,
         IProgress<TableDiagramProgress>? progress = null,
         CancellationToken cancellationToken = default)

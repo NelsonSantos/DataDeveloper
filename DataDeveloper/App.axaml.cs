@@ -122,6 +122,7 @@ public partial class App : Application
         resolver.Register<TabQueryEditorViewModel, TabQueryEditorView>();
         resolver.Register<TabDataGridViewModel, TabDataGridView>();
         resolver.Register<TabMessageViewModel, TabMessageView>();
+        resolver.Register<TabTableDiagramViewModel, TabTableDiagramView>();
         resolver.Register<ConnectionSelectorViewModel, ConnectionSelectorDialog>();
         resolver.Register<ManageConnectionGroupsViewModel, ManageConnectionGroupsDialog>();
         resolver.Register<ExportConnectionsOptionsViewModel, ExportConnectionsOptionsDialog>();

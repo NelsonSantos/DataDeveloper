@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reactive.Threading.Tasks;
 using System.Reflection;
 using System.Threading;
@@ -9,6 +10,7 @@ using DataDeveloper.Core;
 using DataDeveloper.Data;
 using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Interfaces;
+using DataDeveloper.Data.Models;
 using DataDeveloper.Data.Providers.SqLite;
 using DataDeveloper.Data.Services;
 using DataDeveloper.Enums;
@@ -224,6 +226,77 @@ public class TabConnectionSessionTests
 
         Assert.Equal(1, context.DialogService.ShowSaveFileDialogCallCount);
         Assert.Contains(editor, context.ViewModel.QueryEditors);
+    }
+
+    [Fact]
+    public void DocumentTabs_StartWithTheEditors()
+    {
+        using var context = CreateConnectionContext();
+
+        Assert.Equal(context.ViewModel.QueryEditors.Cast<BaseTabContent>(), context.ViewModel.DocumentTabs);
+    }
+
+    [Fact]
+    public async Task DocumentTabs_FollowTheEditorsWhenOneIsOpenedAndClosed()
+    {
+        using var context = CreateConnectionContext();
+        context.ViewModel.OpenQueryEditorWithScript("select 2");
+        Assert.Equal(2, context.ViewModel.DocumentTabs.Count);
+
+        var editor = context.ViewModel.QueryEditors[1];
+        await context.ViewModel.CloseTabQueryEditor(editor, showDialog: false, persistSession: true);
+
+        Assert.DoesNotContain(editor, context.ViewModel.DocumentTabs);
+        Assert.Single(context.ViewModel.DocumentTabs);
+    }
+
+    [Fact]
+    public void OpenSchemaDiagram_AddsADiagramTabAndAsksToShowIt()
+    {
+        using var context = CreateConnectionContext();
+        TabTableDiagramViewModel? activated = null;
+        context.ViewModel.DiagramActivationRequested += (_, diagram) => activated = diagram;
+
+        var diagram = context.ViewModel.OpenSchemaDiagram();
+
+        Assert.Contains(diagram, context.ViewModel.DocumentTabs);
+        Assert.Same(diagram, activated);
+        Assert.Single(context.ViewModel.QueryEditors);
+    }
+
+    [Fact]
+    public void OpenSchemaDiagram_Twice_ReusesTheTab()
+    {
+        using var context = CreateConnectionContext();
+
+        var first = context.ViewModel.OpenSchemaDiagram();
+        var second = context.ViewModel.OpenSchemaDiagram();
+
+        Assert.Same(first, second);
+        Assert.Single(context.ViewModel.DocumentTabs.OfType<TabTableDiagramViewModel>());
+    }
+
+    [Fact]
+    public void DiagramsOfDifferentScopes_GetTheirOwnTabs()
+    {
+        using var context = CreateConnectionContext();
+
+        var all = context.ViewModel.OpenSchemaDiagram();
+        var related = context.ViewModel.OpenRelatedDiagram(new DbObjectRef(DbObjectKind.Table, "main", "city"));
+
+        Assert.NotSame(all, related);
+        Assert.Equal(2, context.ViewModel.DocumentTabs.OfType<TabTableDiagramViewModel>().Count());
+    }
+
+    [Fact]
+    public void CloseDiagram_RemovesTheTab()
+    {
+        using var context = CreateConnectionContext();
+        var diagram = context.ViewModel.OpenSchemaDiagram();
+
+        context.ViewModel.CloseDiagram(diagram);
+
+        Assert.DoesNotContain(diagram, context.ViewModel.DocumentTabs);
     }
 
     [Fact]

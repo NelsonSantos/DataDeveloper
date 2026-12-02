@@ -7,4 +7,5 @@ public enum TabType
     QueryEditor,
     Message,
     DataGrid,
+    Diagram,
 }
