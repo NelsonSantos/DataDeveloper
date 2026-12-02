@@ -119,14 +119,32 @@ public sealed class MsaglDiagramLayoutTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task LayoutAsync_OfSelfReference_ReturnsARoute()
+    public async Task LayoutAsync_OfSelfReference_DrawsALoopOnTheRightSide()
     {
         var diagram = BuildDiagram(["person"], ("person", "person"));
 
         var result = await LayoutAsync(diagram);
 
         var route = Assert.Single(result.Routes);
-        Assert.True(route.Points.Count >= 2);
+        var box = Placement(result, "person");
+        Assert.True(route.Points.Count >= 4);
+        Assert.Equal(box.X + box.Width, route.Points[0].X, 0.5);
+        Assert.Equal(box.X + box.Width, route.Points[^1].X, 0.5);
+        Assert.All(route.Points, point => Assert.InRange(point.Y, box.Y, box.Y + box.Height));
+        Assert.Contains(route.Points, point => point.X > box.X + box.Width + 10);
+        Assert.True(result.Width >= route.Points.Max(point => point.X), "the loop must fit in the diagram width");
+        AssertInsideBounds(result);
+    }
+
+    [Fact]
+    public async Task LayoutAsync_OfSeveralSelfReferences_NestsTheLoops()
+    {
+        var diagram = BuildDiagram(["person"], ("person", "person"), ("person", "person"));
+
+        var result = await LayoutAsync(diagram);
+
+        Assert.Equal(2, result.Routes.Count);
+        Assert.True(result.Routes[1].Points.Max(point => point.X) > result.Routes[0].Points.Max(point => point.X));
         AssertInsideBounds(result);
     }
 

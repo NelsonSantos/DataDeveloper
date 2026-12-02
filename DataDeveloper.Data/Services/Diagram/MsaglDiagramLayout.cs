@@ -141,9 +141,9 @@ public sealed class MsaglDiagramLayout : IDiagramLayout
         // MSAGL's y axis points up; the diagram's points down. The bounding box of the nodes and the
         // routes decides the origin, so no line starts at a negative coordinate.
         var bounds = graph.BoundingBox;
-        foreach (var (_, edge) in edges)
+        foreach (var (relationship, edge) in edges)
         {
-            if (edge.Curve is not null)
+            if (!relationship.IsSelfReference && edge.Curve is not null)
                 bounds.Add(edge.Curve.BoundingBox);
         }
 
@@ -153,28 +153,69 @@ public sealed class MsaglDiagramLayout : IDiagramLayout
         var placements = connected
             .Select(table =>
             {
-                var node = nodes[table];
-                var box = node.BoundingBox;
+                var box = nodes[table].BoundingBox;
                 return new DiagramTablePlacement(table, X(box.Left), Y(box.Top), box.Width, box.Height);
             })
             .ToList();
 
-        var routes = edges
-            .Select(item =>
+        var routes = new List<DiagramRelationshipRoute>();
+        var selfLoopsPerTable = new Dictionary<DiagramTable, int>();
+        var width = bounds.Width;
+
+        foreach (var (relationship, edge) in edges)
+        {
+            if (relationship.IsSelfReference)
             {
-                // The curve runs from the referenced table to the key owner; the route is the other way round.
-                var points = SamplePoints(item.Edge.Curve).Select(point => new DiagramPoint(X(point.X), Y(point.Y))).Reverse().ToList();
-                return new DiagramRelationshipRoute(item.Relationship, points);
-            })
-            .ToList();
+                // MSAGL draws a self reference as a sliver along the box border; draw a loop on the right side instead.
+                var sourceKey = TableDiagram.KeyOf(relationship.Source.Schema, relationship.Source.Name);
+                var placement = placements.First(item => TableDiagram.KeyOf(item.Table.Schema, item.Table.Name) == sourceKey);
+                var index = selfLoopsPerTable.GetValueOrDefault(placement.Table);
+                selfLoopsPerTable[placement.Table] = index + 1;
+
+                var loop = SelfLoopPoints(placement, index);
+                width = Math.Max(width, loop.Max(point => point.X));
+                routes.Add(new DiagramRelationshipRoute(relationship, loop));
+                continue;
+            }
+
+            // The curve runs from the referenced table to the key owner; the route is the other way round.
+            var points = SamplePoints(edge.Curve).Select(point => new DiagramPoint(X(point.X), Y(point.Y))).Reverse().ToList();
+            routes.Add(new DiagramRelationshipRoute(relationship, points));
+        }
 
         return new DiagramLayoutResult
         {
             Tables = placements,
             Routes = routes,
-            Width = bounds.Width,
+            Width = width,
             Height = bounds.Height
         };
+    }
+
+    private const double SelfLoopReach = 26;
+    private const double SelfLoopSpacing = 12;
+
+    /// <summary>
+    /// A loop out of the right border of the box and back into it, a little lower. Further loops of the
+    /// same table go around the first one.
+    /// </summary>
+    private static List<DiagramPoint> SelfLoopPoints(DiagramTablePlacement box, int index)
+    {
+        var right = box.X + box.Width;
+        var reach = right + SelfLoopReach + index * SelfLoopSpacing;
+        var top = box.Y + box.Height * 0.3 - index * 5;
+        var bottom = box.Y + box.Height * 0.7 + index * 5;
+        const double corner = 6;
+
+        return
+        [
+            new DiagramPoint(right, top),
+            new DiagramPoint(reach - corner, top),
+            new DiagramPoint(reach, top + corner),
+            new DiagramPoint(reach, bottom - corner),
+            new DiagramPoint(reach - corner, bottom),
+            new DiagramPoint(right, bottom)
+        ];
     }
 
     /// <summary>
