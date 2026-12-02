@@ -31,7 +31,10 @@ public sealed class TableDiagram
         return _tablesByKey.GetValueOrDefault(KeyOf(schema, name));
     }
 
-    internal static (string Schema, string Name) KeyOf(string? schema, string name)
+    /// <summary>
+    /// A case-insensitive key for a table, with a missing schema the same as an empty one.
+    /// </summary>
+    public static (string Schema, string Name) KeyOf(string? schema, string name)
     {
         return (schema?.ToUpperInvariant() ?? string.Empty, name.ToUpperInvariant());
     }

@@ -13,8 +13,9 @@ namespace DataDeveloper.Diagram;
 
 /// <summary>
 /// Draws a laid-out table diagram: table boxes with their columns and the foreign key lines between them.
-/// The mouse wheel and the trackpad pinch zoom around the pointer, dragging pans, and the primary
-/// modifier (Cmd on macOS, Ctrl elsewhere) with + / - / 0 zooms in, zooms out and fits the diagram.
+/// The mouse wheel and the trackpad pinch zoom around the pointer, dragging the background pans, dragging a
+/// table box moves it (its lines follow), and the primary modifier (Cmd on macOS, Ctrl elsewhere) with
+/// + / - / 0 zooms in, zooms out and fits the diagram.
 /// </summary>
 public sealed class TableDiagramCanvas : Control
 {
@@ -51,7 +52,11 @@ public sealed class TableDiagramCanvas : Control
     private Point _lastPoint;
     private bool _isPressed;
     private bool _isPanning;
+    private bool _isDragging;
+    private DiagramTable? _dragTable;
     private IPointer? _capturedPointer;
+
+    private DiagramLayoutEditor? _editor;
 
     private DiagramViewport _pinchStart;
     private bool _isPinching;
@@ -100,6 +105,16 @@ public sealed class TableDiagramCanvas : Control
         }
     }
 
+    /// <summary>
+    /// The layout as it is now, with the tables the user moved. Null until a layout is set.
+    /// </summary>
+    public DiagramLayoutResult? CurrentLayout => _editor?.ToResult();
+
+    /// <summary>
+    /// Whether the user moved any table since the layout was set or last reset.
+    /// </summary>
+    public bool HasMovedTables => _editor?.IsModified ?? false;
+
     public DiagramTablePlacement? SelectedTable => _selectedTable;
     public DiagramRelationshipRoute? SelectedRelationship => _selectedRoute;
 
@@ -116,14 +131,30 @@ public sealed class TableDiagramCanvas : Control
 
     public void FitToView()
     {
-        if (Layout is null || Bounds.Width <= 0 || Bounds.Height <= 0)
+        if (_editor is null || Bounds.Width <= 0 || Bounds.Height <= 0)
         {
-            _fitPending = Layout is not null;
+            _fitPending = _editor is not null;
             return;
         }
 
         _fitPending = false;
-        Viewport = DiagramViewport.Fit(new Rect(0, 0, Layout.Width, Layout.Height), Bounds.Size);
+        Viewport = DiagramViewport.Fit(_editor.ContentBounds, Bounds.Size);
+    }
+
+    /// <summary>
+    /// Puts the tables the user moved back where the layout placed them, and fits the diagram into the view.
+    /// </summary>
+    public void ResetPositions()
+    {
+        if (_editor is null)
+            return;
+
+        _editor.Reset();
+        _routeVisuals.Clear();
+        _hoverRoute = _selectedRoute = null;
+        _hoverTable = _selectedTable = null;
+        FitToView();
+        InvalidateVisual();
     }
 
     public void ZoomIn() => ZoomAroundCenter(KeyZoomFactor);
@@ -141,9 +172,12 @@ public sealed class TableDiagramCanvas : Control
         }
         else if (change.Property == LayoutProperty)
         {
+            _editor = Layout is null ? null : new DiagramLayoutEditor(Layout);
             _routeVisuals.Clear();
             _hoverRoute = _selectedRoute = null;
             _hoverTable = _selectedTable = null;
+            _isDragging = false;
+            _dragTable = null;
             _fitPending = true;
             FitToView();
             InvalidateArrange();
@@ -173,10 +207,10 @@ public sealed class TableDiagramCanvas : Control
     protected override Size ArrangeOverride(Size finalSize)
     {
         var size = base.ArrangeOverride(finalSize);
-        if (_fitPending && finalSize.Width > 0 && finalSize.Height > 0 && Layout is not null)
+        if (_fitPending && finalSize.Width > 0 && finalSize.Height > 0 && _editor is not null)
         {
             _fitPending = false;
-            _viewport = DiagramViewport.Fit(new Rect(0, 0, Layout.Width, Layout.Height), finalSize);
+            _viewport = DiagramViewport.Fit(_editor.ContentBounds, finalSize);
         }
 
         return size;
@@ -218,7 +252,14 @@ public sealed class TableDiagramCanvas : Control
 
         _isPressed = true;
         _isPanning = properties.IsMiddleButtonPressed;
+        _isDragging = false;
         _pressPoint = _lastPoint = e.GetPosition(this);
+
+        // A left press on a box may become a drag of that box; anywhere else it pans (the middle button always pans).
+        _dragTable = properties.IsLeftButtonPressed && _editor is not null
+            ? DiagramHitTester.FindTable(_editor.Tables, _viewport.ScreenToWorld(_pressPoint))?.Table
+            : null;
+
         _capturedPointer = e.Pointer;
         e.Pointer.Capture(this);
         UpdateCursor();
@@ -232,13 +273,22 @@ public sealed class TableDiagramCanvas : Control
 
         if (_isPressed)
         {
-            if (!_isPanning && Distance(position, _pressPoint) > DragThreshold)
+            if (!_isPanning && !_isDragging && Distance(position, _pressPoint) > DragThreshold)
             {
-                _isPanning = true;
+                if (_dragTable is not null)
+                    StartDraggingTable();
+                else
+                    _isPanning = true;
+
                 UpdateCursor();
             }
 
-            if (_isPanning)
+            if (_isDragging)
+            {
+                MoveDraggedTable((position.X - _lastPoint.X) / _viewport.Zoom, (position.Y - _lastPoint.Y) / _viewport.Zoom);
+                _lastPoint = position;
+            }
+            else if (_isPanning)
             {
                 Viewport = _viewport.PanBy(position.X - _lastPoint.X, position.Y - _lastPoint.Y);
                 _lastPoint = position;
@@ -256,14 +306,64 @@ public sealed class TableDiagramCanvas : Control
         if (!_isPressed)
             return;
 
-        var wasPanning = _isPanning;
-        _isPressed = _isPanning = false;
+        var wasMoving = _isPanning || _isDragging;
+        EndPress();
+
+        if (!wasMoving)
+            Select(e.GetPosition(this));
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        EndPress();
+    }
+
+    private void EndPress()
+    {
+        _isPressed = _isPanning = _isDragging = false;
+        _dragTable = null;
         _capturedPointer?.Capture(null);
         _capturedPointer = null;
         UpdateCursor();
+    }
 
-        if (!wasPanning)
-            Select(e.GetPosition(this));
+    private void StartDraggingTable()
+    {
+        _isDragging = true;
+
+        // Dragging a box selects it, like clicking it would. A box that is already selected keeps its selection,
+        // including the relationship that was selected through one of its columns.
+        var placement = _editor?.Find(_dragTable!);
+        if (placement is null || _selectedTable is not null && ReferenceEquals(_selectedTable.Table, placement.Table))
+            return;
+
+        _selectedTable = placement;
+        _selectedRoute = null;
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void MoveDraggedTable(double deltaX, double deltaY)
+    {
+        var result = _editor?.Move(_dragTable!, deltaX, deltaY);
+        if (result is null)
+            return;
+
+        foreach (var (old, replacement) in result.ReplacedRoutes)
+        {
+            _routeVisuals.Remove(old);
+            if (ReferenceEquals(_selectedRoute, old))
+                _selectedRoute = replacement;
+            if (ReferenceEquals(_hoverRoute, old))
+                _hoverRoute = replacement;
+        }
+
+        if (_selectedTable is not null && ReferenceEquals(_selectedTable.Table, result.Placement.Table))
+            _selectedTable = result.Placement;
+        if (_hoverTable is not null && ReferenceEquals(_hoverTable.Table, result.Placement.Table))
+            _hoverTable = result.Placement;
+
+        InvalidateVisual();
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
@@ -305,7 +405,7 @@ public sealed class TableDiagramCanvas : Control
 
     private void UpdateCursor()
     {
-        Cursor = _isPanning ? new Cursor(StandardCursorType.SizeAll) : null;
+        Cursor = _isPanning || _isDragging ? new Cursor(StandardCursorType.SizeAll) : null;
     }
 
     private void ZoomAroundCenter(double factor)
@@ -317,21 +417,21 @@ public sealed class TableDiagramCanvas : Control
 
     private (DiagramTablePlacement? Table, DiagramRelationshipRoute? Route) HitTest(Point screenPoint)
     {
-        if (Layout is null)
+        if (_editor is null)
             return (null, null);
 
         var world = _viewport.ScreenToWorld(screenPoint);
-        var table = DiagramHitTester.FindTable(Layout.Tables, world);
+        var table = DiagramHitTester.FindTable(_editor.Tables, world);
 
         // A column of a foreign key stands for its relationship, so hovering the column highlights the line.
         if (table is not null)
         {
             var column = DiagramHitTester.FindColumn(table, world);
-            var route = column is null ? null : DiagramHitTester.FindRouteOfColumn(Layout.Routes, table.Table, column);
+            var route = column is null ? null : DiagramHitTester.FindRouteOfColumn(_editor.Routes, table.Table, column);
             return (table, route);
         }
 
-        return (null, DiagramHitTester.FindRoute(Layout.Routes, world, RouteHitTolerance / _viewport.Zoom));
+        return (null, DiagramHitTester.FindRoute(_editor.Routes, world, RouteHitTolerance / _viewport.Zoom));
     }
 
     private void UpdateHover(Point position)
@@ -366,7 +466,7 @@ public sealed class TableDiagramCanvas : Control
         // Transparent fill so the empty area takes pointer input too.
         context.DrawRectangle(Brushes.Transparent, null, new Rect(Bounds.Size));
 
-        if (Layout is null)
+        if (_editor is null)
             return;
 
         var zoom = _viewport.Zoom;
@@ -377,14 +477,14 @@ public sealed class TableDiagramCanvas : Control
         using var _ = context.PushTransform(Matrix.CreateScale(zoom, zoom) * Matrix.CreateTranslation(_viewport.OffsetX, _viewport.OffsetY));
 
         var linePen = new Pen(_palette.Line, hairline * 1.2, lineJoin: PenLineJoin.Round);
-        foreach (var route in Layout.Routes)
+        foreach (var route in _editor.Routes)
         {
             var visual = GetRouteVisual(route);
             if (visual.Bounds.Intersects(visible))
                 DrawRoute(context, visual, linePen, _palette.Line);
         }
 
-        foreach (var placement in Layout.Tables)
+        foreach (var placement in _editor.Tables)
         {
             if (new Rect(placement.X, placement.Y, placement.Width, placement.Height).Intersects(visible))
                 DrawTable(context, placement, active, zoom);
