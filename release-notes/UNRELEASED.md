@@ -1,90 +1,11 @@
 # Release Notes — Unreleased
 
 ## Summary
-- **#72 docs: add screenshots section to README** (https://github.com/NelsonSantos/DataDeveloper/pull/72)
-- **#73 feat: AI assistant provider (Claude Code CLI) and Preferences** (https://github.com/NelsonSantos/DataDeveloper/pull/73)
-  - Adds the `IAiProvider` abstraction backed by the vendor's official CLI in non-interactive mode (first provider: Claude Code via `claude -p`, tools disabled, prompt through stdin, mandatory timeout, defensive output parsing).
-  - Adds SQLite-persisted provider settings and a Preferences dialog (AI Assistant section): executable path with Browse, model combo, timeout, Test and Sign in buttons. Opens with Cmd+, on macOS and Tools > Preferences elsewhere.
-  - First PR of the AI chat feature (PR A); the chat panel and schema context follow in PR B.
-- **#74 feat: AI assistant chat panel per connection** (https://github.com/NelsonSantos/DataDeveloper/pull/74)
-  - Adds the AI assistant to each connection: a chat panel that uses the Claude Code CLI the user already has signed in (no API key). The assistant only suggests; nothing is ever executed on the database.
-  - **Chat panel** docked on the right (collapsible rail with an overlay), with several chats per connection (new, switch, rename, delete, automatic titles), a per-chat model picker (Sonnet by default) and Enter / Cmd-or-Ctrl+Enter send modes.
-  - **Context**: the dialect, the object names and the structure (columns, keys) of the relevant tables, never row data. Attachments: files, the current query or selection, and tables or views. If a table was never described the model asks for it instead of guessing columns.
-  - **Sessions**: each chat is a CLI session (`--session-id` / `--resume`) kept in a folder per connection under `ai-sessions/`, so only the new message is sent after the first one. A lost session is rebuilt from the stored history.
-  - **Usage**: a ring next to the model button shows the context window; its popover shows the session and weekly state the CLI reports, with a link to the usage page. The CLI gives no plan percentages, so none are shown.
-  - **From the editor**: "Ask AI about this error" on the Message tab sends the failed statement and its error to the chat; the editor context menu has Ask AI > Explain / Fix / Optimize on the selection or the whole editor.
-  - **Housekeeping**: deleting a connection removes its chats, CLI sessions and session folder; side panels remember the width of their overlay, and the Schema Explorer gets the same usable default width as the chat.
-  - README and `TODOS.md` updated (known debts: response language, attached files in the session folder, destructive SQL warning, Codex/Gemini).
-- **#75 feat: warn before inserting a destructive script suggested by the AI** (https://github.com/NelsonSantos/DataDeveloper/pull/75)
-  - Warns before a script suggested by the AI assistant that can lose data is placed in the editor. The check is local (no model, no extra tokens) and covers all five providers.
-  - **What is flagged**: `DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without a `WHERE`, a `WHERE` that is always true (`1 = 1`, `TRUE`, `'a' = 'a'`, trailing `OR 1 = 1`) and `ALTER TABLE ... DROP` of a column or constraint (`DROP DEFAULT`/`NOT NULL`/`IDENTITY` are not flagged). Statements that start with a CTE are recognised, and every risky statement of a script is reported.
-  - **Dialect-aware reading**: comments, string literals and quoted identifiers are skipped per provider, so a keyword inside them never counts (MySQL `#` and backslash escapes, PostgreSQL `$$...$$` and `E'...'`, Oracle `q'[...]'`, SQL Server `[name]`).
-  - **UI**: a risky code block shows an amber note with the reason, and "Insert in editor" needs a second click (with a Cancel button). Nothing is ever executed; the script is only placed in the editor.
-  - Only what comes from the AI is checked for now; extending it to what the user types and runs is tracked in `TODOS.md`.
-  - Known limits (documented in the detector): it cannot tell how many rows a `WHERE` matches, and it does not see dynamic SQL, routine bodies or `MERGE ... DELETE`.
-  - README and `TODOS.md` updated.
-- **#83 fix: keep the AI reply in the language of the user's message** (https://github.com/NelsonSantos/DataDeveloper/pull/83)
-  - A question in English with tables named in Portuguese (`teste`) was answered in Portuguese.
-  - The reply-language rule now opens the stable system prompt and says that table, column and file names, attachment comments and earlier messages are not a reason to switch language.
-  - When the table structure precedes the question, the question is now labelled `User message:`, so the block of identifiers is not read as the message whose language to follow.
-  - `TODOS.md` updated: a language setting in Preferences and app-built requests in the UI language stay as follow-ups.
-  - This is an instruction to the model, so it can still miss. Changing the system prompt also rebuilds its cache on the first call of each chat.
-- **#84 fix: copy and paste in the AI chat and its popups** (https://github.com/NelsonSantos/DataDeveloper/pull/84)
-  - Copy and paste in the AI chat acted on the SQL editor, or did nothing.
-  - The window's Cut/Copy/Paste/Undo shortcuts stayed with the last SQL editor when focus moved to the chat. Focusing a text of the chat now releases them; focusing a button does not, so Cmd/Ctrl+Z still undoes an "Insert in editor".
-  - Popups (chat list rename, "Other model...", usage, table picker) are outside the panel's tree, so each one releases the shortcuts itself.
-  - A single-line box silently dropped a paste starting with a line break: the rename and model boxes now paste multi-line text as one line.
-- **#85 feat: send a failed AI chat question again** (https://github.com/NelsonSantos/DataDeveloper/pull/85)
-  - Adds a "Try again" button to the latest error of the AI chat (also after Stop). The unanswered question and the error leave the conversation, and the same message goes out again with the same attachments and the currently selected model. The composer is left alone.
-  - Fixes the table structure being omitted from the next question after a failed call (also after a schema refresh): only structures sent with answered questions count as known.
-  - The button is not kept after another message, a chat switch, clearing the chat or closing the app.
-  - The Claude CLI records a failed question in its session (checked with a non-existent model), so on a retry the model sees it twice.
-- **#86 fix: update packages with known vulnerabilities** (https://github.com/NelsonSantos/DataDeveloper/pull/86)
-- **#87 fix: load MySQL LONGTEXT and LONGBLOB column and parameter lengths** (https://github.com/NelsonSantos/DataDeveloper/pull/87)
-  - MySQL reports a length of 4294967295 for `LONGTEXT` and `LONGBLOB`, which does not fit the `int` `Length` of the models, so loading columns failed with `Error parsing column 2 (Length=4294967295 - Int64)`. This affected `select *` on such tables (the editability check reads the columns) and routines with these parameter types.
-  - The MySQL column and routine parameter statements now report `-1`, which the app already treats as unbounded, for lengths above `int.MaxValue`. Null parameter lengths still become 0.
-  - Only MySQL is changed.
-- **#88 docs: define the issue and milestone workflow** (https://github.com/NelsonSantos/DataDeveloper/pull/88)
-- **#89 feat: add SSH tunnel settings to saved connections** (https://github.com/NelsonSantos/DataDeveloper/pull/89)
-- **#90 feat: add the SSH tunnel service with local port forwarding** (https://github.com/NelsonSantos/DataDeveloper/pull/90)
-- **#91 feat: verify the SSH server host key before opening a tunnel** (https://github.com/NelsonSantos/DataDeveloper/pull/91)
-- **#92 feat: connect database providers through the SSH tunnel** (https://github.com/NelsonSantos/DataDeveloper/pull/92)
-- **#93 feat: edit the SSH tunnel in the connection dialog** (https://github.com/NelsonSantos/DataDeveloper/pull/93)
-  - New **SSH tunnel** tab in the connection editor, hidden for SQLite. Fields change with the authentication method, and the private key file has a file picker (starting in `~/.ssh`).
-  - Required tunnel settings are validated on Test connection, database list and Apply/OK, including the explicit port SQL Server named instances need.
-  - Tunnel failures are reported as "Could not open the SSH tunnel", apart from database failures.
-  - On save with the tunnel enabled, the secret of the unused authentication method is cleared. A disabled tunnel keeps its settings.
-- **#94 test: cover the SSH tunnel with integration tests and document it** (https://github.com/NelsonSantos/DataDeveloper/pull/94)
-  - The integration compose file gets an `ssh` service (Alpine + OpenSSH, published only on `127.0.0.1:2222`) in front of the test databases.
-  - New opt-in integration tests reach SQL Server, MySQL, PostgreSQL and Oracle through it with a password, an RSA key and an Ed25519 key with a passphrase: test connection, query, schema tree, database list, and reconnection after the tunnel closed. They also check that a wrong database password is reported apart from a tunnel failure, and that a wrong SSH password, a wrong passphrase and a refused host key are reported as tunnel errors.
-  - The databases are addressed by their compose service names, which do not resolve on the host, so a passing test proves the traffic went through the tunnel. The key pairs are created inside the container on each run: no private key is committed.
-  - The tests replace the global database services, so their xUnit collection has parallelization disabled.
-  - `README.md`: user-facing "SSH tunnel" section with the supported providers and limitations. `TESTS.md`: how to run the tunnel tests, plus a warning about local port forwards shadowing the test containers.
-- **#95 feat: SSH tunnel for database connections** (https://github.com/NelsonSantos/DataDeveloper/pull/95)
-  - Connect to SQL Server, Oracle, MySQL and PostgreSQL servers through an SSH tunnel opened by the app, with password or private key authentication. This is the **SSH tunnel** milestone.
-  - #77 Connection settings: SSH tunnel fields, secrets in the secure storage, persistence, export/import and duplication.
-  - #78 Tunnel service on SSH.NET, with a shared tunnel per endpoint and clear error kinds.
-  - #79 Host key verification: the app keeps its own trusted list, asks on first contact and blocks a changed key.
-  - #80 Providers connect through the tunnel (connections, database list, Test connection, schema and execution).
-  - #81 **SSH tunnel** tab in the connection dialog, with validation and tunnel errors reported apart from database errors. It also fixes a crash when the host key dialog was shown.
-  - #82 Opt-in integration tests with an SSH server in Docker, and the README and `TESTS.md` documentation.
-  - Limitations, documented in the README: no tunnel for SQLite, `~/.ssh/config`, SSH agents and jump hosts are not supported, SQL Server named instances need an explicit port, and Oracle RAC/SCAN is not supported.
+- **#99 test: fix the hang in the SSH host key verification tests** (https://github.com/NelsonSantos/DataDeveloper/pull/99)
+  - The fake SSH server and prompt in `SshHostKeyVerificationTests` counted attempts/questions with non-atomic increments, while two tunnels open concurrently on the thread pool. A lost update could leave `server.Attempts` at 1, so the unbounded `while (server.Attempts < 2)` loop in `TunnelsToTheSameServer_AskOnlyOnce` never ended (it hung the Windows CI test host).
+  - Counters now use `Interlocked`/`Volatile.Read`, and the attempt index passed to `KeyPerAttempt` comes from the atomic increment.
+  - The wait loops use a `WaitUntilAsync` helper with a 10 s timeout, so a regression fails instead of hanging the run.
+  - `SshTunnelService` is unchanged; the problem was in the test fakes.
 
 ## Included Commits
-- 543e2d3 Merge pull request #95 from NelsonSantos/feature/ssh-tunnel-dev
-- b0cf7d3 Merge pull request #94 from NelsonSantos/feature/ssh-tunnel/82-integration-tests-docs
-- e494d09 Merge pull request #93 from NelsonSantos/feature/ssh-tunnel/81-connection-dialog
-- 36dc1a5 Merge pull request #92 from NelsonSantos/feature/ssh-tunnel/80-provider-connections
-- 713241b Merge pull request #91 from NelsonSantos/feature/ssh-tunnel/79-host-key
-- dd3a7a1 Merge pull request #90 from NelsonSantos/feature/ssh-tunnel/78-tunnel-service
-- c247c29 Merge pull request #89 from NelsonSantos/feature/ssh-tunnel/77-settings
-- fea835e Merge pull request #88 from NelsonSantos/feature/milestone-workflow
-- 0f98580 Merge pull request #87 from NelsonSantos/feature/mysql-longtext-length
-- 7553e7a Merge pull request #86 from NelsonSantos/feature/update-vulnerable-packages
-- b078ee5 Merge pull request #85 from NelsonSantos/feature/ai-chat-try-again
-- 20e632c Merge pull request #84 from NelsonSantos/feature/ai-chat-clipboard-shortcuts
-- 4add114 Merge pull request #83 from NelsonSantos/feature/ai-response-language
-- 233e2de Merge pull request #75 from NelsonSantos/feature/ai-destructive-sql-warning
-- 16c5c95 Merge pull request #74 from NelsonSantos/feature/ai-chat-panel
-- e947a7c Merge pull request #73 from NelsonSantos/feature/ai-chat-provider
-- b1a437a Merge pull request #72 from NelsonSantos/feature/readme-screenshots
+- 6868178 Merge pull request #99 from NelsonSantos/feature/ssh-host-key-test-hang
