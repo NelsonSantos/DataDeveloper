@@ -15,19 +15,22 @@ public class SshHostKeyVerificationTests : IDisposable
     {
         public bool AcceptNew { get; set; }
         public bool Forget { get; set; }
-        public int NewKeyQuestions { get; private set; }
-        public int ForgetQuestions { get; private set; }
+        private int _newKeyQuestions;
+        private int _forgetQuestions;
+
+        public int NewKeyQuestions => Volatile.Read(ref _newKeyQuestions);
+        public int ForgetQuestions => Volatile.Read(ref _forgetQuestions);
         public TaskCompletionSource<bool>? PendingAnswer { get; set; }
 
         public Task<bool> ConfirmNewHostKeyAsync(SshHostKey presented)
         {
-            NewKeyQuestions++;
+            Interlocked.Increment(ref _newKeyQuestions);
             return PendingAnswer?.Task ?? Task.FromResult(AcceptNew);
         }
 
         public Task<bool> ConfirmForgetHostKeyAsync(SshHostKey saved, SshHostKey presented)
         {
-            ForgetQuestions++;
+            Interlocked.Increment(ref _forgetQuestions);
             return Task.FromResult(Forget);
         }
     }
@@ -40,8 +43,12 @@ public class SshHostKeyVerificationTests : IDisposable
         public FakeServer(ISshHostKeyVerifier verifier) => _verifier = verifier;
 
         public SshHostKey HostKey { get; set; } = Key(1);
-        public int Attempts { get; private set; }
-        public int OpenedSessions { get; private set; }
+        // Updated from the thread pool by concurrent tunnels, so the counters must be atomic.
+        private int _attempts;
+        private int _openedSessions;
+
+        public int Attempts => Volatile.Read(ref _attempts);
+        public int OpenedSessions => Volatile.Read(ref _openedSessions);
         public Func<int, SshHostKey>? KeyPerAttempt { get; set; }
 
         public ISshTunnelClient Create(SshTunnelRequest request, int localPort) => new Client(this);
@@ -53,13 +60,13 @@ public class SshHostKeyVerificationTests : IDisposable
 
             public Task OpenAsync(CancellationToken cancellationToken)
             {
-                var key = server.KeyPerAttempt?.Invoke(server.Attempts) ?? server.HostKey;
-                server.Attempts++;
+                var attempt = Interlocked.Increment(ref server._attempts) - 1;
+                var key = server.KeyPerAttempt?.Invoke(attempt) ?? server.HostKey;
 
                 if (!server._verifier.IsTrusted(key))
                     throw new SshTunnelException(SshTunnelError.HostKeyRejected, "not trusted") { HostKey = key };
 
-                server.OpenedSessions++;
+                Interlocked.Increment(ref server._openedSessions);
                 IsOpen = true;
                 return Task.CompletedTask;
             }
@@ -90,6 +97,19 @@ public class SshHostKeyVerificationTests : IDisposable
         var verifier = new SshKnownHostsVerifier(store, _prompt);
         var server = new FakeServer(verifier);
         return (new SshTunnelService(server, verifier), server);
+    }
+
+    /// <summary>Polls a condition, failing the test instead of hanging the run when it never becomes true.</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+                throw new TimeoutException("The condition was not met within 10 seconds.");
+
+            await Task.Delay(10);
+        }
     }
 
     [Fact]
@@ -197,8 +217,7 @@ public class SshHostKeyVerificationTests : IDisposable
 
         var first = service.AcquireAsync(Request("a.internal"));
         var second = service.AcquireAsync(Request("b.internal"));
-        while (server.Attempts < 2)
-            await Task.Delay(10);
+        await WaitUntilAsync(() => server.Attempts >= 2);
         _prompt.PendingAnswer.SetResult(true);
         await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -213,8 +232,7 @@ public class SshHostKeyVerificationTests : IDisposable
         var (service, _) = CreateService(store);
 
         var pending = service.AcquireAsync(Request());
-        while (_prompt.NewKeyQuestions == 0)
-            await Task.Delay(10);
+        await WaitUntilAsync(() => _prompt.NewKeyQuestions > 0);
         service.Dispose();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(10)));
