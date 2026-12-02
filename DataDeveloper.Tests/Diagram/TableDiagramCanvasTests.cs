@@ -206,6 +206,169 @@ public sealed class TableDiagramCanvasTests
         Assert.Null(canvas.SelectedRelationship);
     }
 
+    private static void Drag(Window window, Point from, params Point[] through)
+    {
+        window.MouseDown(from, MouseButton.Left);
+        foreach (var point in through)
+            window.MouseMove(point);
+        window.MouseUp(through[^1], MouseButton.Left);
+    }
+
+    private static DiagramTablePlacement CurrentPlacement(TableDiagramCanvas canvas, string name)
+    {
+        return canvas.CurrentLayout!.Tables.Single(placement => placement.Table.Name == name);
+    }
+
+    [AvaloniaFact]
+    public void DraggingABox_MovesItAndNotTheView()
+    {
+        var (window, canvas) = Show();
+        var viewport = canvas.Viewport;
+
+        Drag(window, ToScreen(canvas, 100, 10), new Point(280, 190), new Point(310, 200));
+
+        var order = CurrentPlacement(canvas, "order");
+        Assert.Equal(60, order.X, 6);
+        Assert.Equal(40, order.Y, 6);
+        Assert.Equal(viewport, canvas.Viewport);
+        Assert.True(canvas.HasMovedTables);
+    }
+
+    [AvaloniaFact]
+    public void DraggingABox_SelectsIt()
+    {
+        var (window, canvas) = Show();
+        var selectionChanges = 0;
+        canvas.SelectionChanged += (_, _) => selectionChanges++;
+
+        Drag(window, ToScreen(canvas, 100, 10), new Point(200, 200), new Point(220, 210));
+
+        Assert.Equal("order", canvas.SelectedTable!.Table.Name);
+        Assert.Equal(1, selectionChanges);
+        Assert.Equal(CurrentPlacement(canvas, "order"), canvas.SelectedTable);
+    }
+
+    [AvaloniaFact]
+    public void DraggingABox_ByAColumnRow_AlsoMovesIt()
+    {
+        var (window, canvas) = Show();
+
+        Drag(window, ToScreen(canvas, 100, TableBoxMetrics.RowTop(1) + 5), new Point(260, 230), new Point(270, 250));
+
+        Assert.True(CurrentPlacement(canvas, "order").X > 0);
+        Assert.True(canvas.HasMovedTables);
+    }
+
+    [AvaloniaFact]
+    public void DraggingABox_WhenZoomedOut_MovesItByTheDistanceInTheDiagram()
+    {
+        var (window, canvas) = Show();
+        canvas.Viewport = new DiagramViewport(0.5, 100, 100);
+        var header = ToScreen(canvas, 100, 10);
+
+        Drag(window, header, new Point(header.X + 20, header.Y), new Point(header.X + 50, header.Y + 25));
+
+        var order = CurrentPlacement(canvas, "order");
+        Assert.Equal(100, order.X, 6);
+        Assert.Equal(50, order.Y, 6);
+    }
+
+    [AvaloniaFact]
+    public void DraggingABox_RedrawsItsLines()
+    {
+        var (window, canvas) = Show();
+        var original = canvas.Layout!.Routes[0];
+
+        Drag(window, ToScreen(canvas, 100, 10), new Point(250, 300), new Point(250, 400));
+
+        var route = canvas.CurrentLayout!.Routes[0];
+        Assert.NotSame(original, route);
+        Assert.NotEqual(original.Points, route.Points);
+        Assert.Equal("fk_customer", route.Relationship.ConstraintName);
+    }
+
+    [AvaloniaFact]
+    public void DraggingABox_KeepsTheSelectedRelationshipSelected()
+    {
+        var (window, canvas) = Show();
+        var row = ToScreen(canvas, 100, TableBoxMetrics.RowTop(1) + 5);
+        window.MouseDown(row, MouseButton.Left);
+        window.MouseUp(row, MouseButton.Left);
+
+        Drag(window, ToScreen(canvas, 100, 10), new Point(250, 300), new Point(250, 400));
+
+        Assert.Equal("fk_customer", canvas.SelectedRelationship!.Relationship.ConstraintName);
+    }
+
+    [AvaloniaFact]
+    public void ClickingABox_DoesNotMoveIt()
+    {
+        var (window, canvas) = Show();
+
+        var header = ToScreen(canvas, 100, 10);
+        window.MouseDown(header, MouseButton.Left);
+        window.MouseMove(new Point(header.X + 1, header.Y + 1));
+        window.MouseUp(new Point(header.X + 1, header.Y + 1), MouseButton.Left);
+
+        Assert.False(canvas.HasMovedTables);
+        Assert.Equal("order", canvas.SelectedTable!.Table.Name);
+    }
+
+    [AvaloniaFact]
+    public void DraggingALine_StillPansTheView()
+    {
+        var (window, canvas) = Show();
+        var start = canvas.Viewport;
+
+        Drag(window, ToScreen(canvas, 200, 252), new Point(260, 300), new Point(300, 320));
+
+        Assert.False(canvas.HasMovedTables);
+        // Pressed at (350, 402), released at (300, 320).
+        Assert.Equal(start.OffsetX - 50, canvas.Viewport.OffsetX, 6);
+        Assert.Equal(start.OffsetY - 82, canvas.Viewport.OffsetY, 6);
+    }
+
+    [AvaloniaFact]
+    public void FitToView_AfterMovingABoxFarAway_ShowsTheWholeDiagramAgain()
+    {
+        var (window, canvas) = Show();
+
+        var header = ToScreen(canvas, 100, 10);
+        Drag(window, header, new Point(header.X + 10, header.Y), new Point(header.X - 3000, header.Y));
+        canvas.FitToView();
+
+        Assert.True(canvas.Viewport.Zoom < 0.3);
+        var order = CurrentPlacement(canvas, "order");
+        var topLeft = canvas.Viewport.WorldToScreen(new Point(order.X, order.Y));
+        Assert.InRange(topLeft.X, 0, 800);
+    }
+
+    [AvaloniaFact]
+    public void ResetPositions_PutsTheBoxesBack()
+    {
+        var (window, canvas) = Show();
+        Drag(window, ToScreen(canvas, 100, 10), new Point(250, 300), new Point(300, 400));
+
+        canvas.ResetPositions();
+
+        Assert.False(canvas.HasMovedTables);
+        Assert.Equal(0, CurrentPlacement(canvas, "order").X, 6);
+        Assert.Equal(1, canvas.Viewport.Zoom, 6);
+        Assert.Null(canvas.SelectedTable);
+    }
+
+    [AvaloniaFact]
+    public void SettingANewLayout_DiscardsTheMovedPositions()
+    {
+        var (window, canvas) = Show();
+        Drag(window, ToScreen(canvas, 100, 10), new Point(250, 300), new Point(300, 400));
+
+        canvas.Layout = BuildLayout();
+
+        Assert.False(canvas.HasMovedTables);
+        Assert.Equal(0, CurrentPlacement(canvas, "order").X, 6);
+    }
+
     [AvaloniaFact]
     public void PrimaryModifierWithZero_FitsTheDiagramAgain()
     {
