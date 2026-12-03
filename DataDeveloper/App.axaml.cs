@@ -97,6 +97,7 @@ public partial class App : Application
         services.AddSingleton<IRecentFilesService, RecentFilesService>();
         services.AddSingleton<IRecentConnectionsService, RecentConnectionsService>();
         services.AddSingleton<ISessionTabStore, SessionTabStore>();
+        services.AddSingleton<IDiagramViewStateStore, SqliteDiagramViewStateStore>();
         services.AddSingleton<DatabaseProviderFactoryService>();
         services.AddSingleton<ISshHostKeyStore, SqliteSshHostKeyStore>();
         services.AddSingleton<ISshHostKeyPrompt, SshHostKeyDialogPrompt>();

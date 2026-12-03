@@ -25,6 +25,9 @@ public sealed class TableDiagramCanvas : Control
     public static readonly StyledProperty<DiagramLayoutResult?> LayoutProperty =
         AvaloniaProperty.Register<TableDiagramCanvas, DiagramLayoutResult?>(nameof(Layout));
 
+    public static readonly StyledProperty<DiagramViewState?> SavedStateProperty =
+        AvaloniaProperty.Register<TableDiagramCanvas, DiagramViewState?>(nameof(SavedState));
+
     private const double WheelZoomBase = 1.1;
     private const double KeyZoomFactor = 1.25;
     private const double DragThreshold = 3;
@@ -57,6 +60,12 @@ public sealed class TableDiagramCanvas : Control
     private IPointer? _capturedPointer;
 
     private DiagramLayoutEditor? _editor;
+
+    // Once the user changed the view, what is on screen wins over a saved state that arrives later.
+    private bool _userChanged;
+
+    // Saved positions of tables that are not in this layout, kept so they are not lost when saving again.
+    private List<DiagramSavedPosition> _absentPositions = [];
 
     private DiagramViewport _pinchStart;
     private bool _isPinching;
@@ -95,6 +104,22 @@ public sealed class TableDiagramCanvas : Control
         set => SetValue(LayoutProperty, value);
     }
 
+    /// <summary>
+    /// How the user left this diagram before. It is applied over each new layout: the tables go where they
+    /// were put, and the zoom and pan replace fitting the diagram into the view.
+    /// </summary>
+    public DiagramViewState? SavedState
+    {
+        get => GetValue(SavedStateProperty);
+        set => SetValue(SavedStateProperty, value);
+    }
+
+    /// <summary>Raised when the user moved a table or changed the zoom or pan.</summary>
+    public event EventHandler<DiagramViewState>? ViewStateChanged;
+
+    /// <summary>Raised when the user asked for the automatic layout again, so what was saved no longer applies.</summary>
+    public event EventHandler? LayoutReset;
+
     public DiagramViewport Viewport
     {
         get => _viewport;
@@ -131,6 +156,13 @@ public sealed class TableDiagramCanvas : Control
 
     public void FitToView()
     {
+        Fit();
+        if (!_fitPending && _editor is not null)
+            NotifyUserChange();
+    }
+
+    private void Fit()
+    {
         if (_editor is null || Bounds.Width <= 0 || Bounds.Height <= 0)
         {
             _fitPending = _editor is not null;
@@ -153,7 +185,64 @@ public sealed class TableDiagramCanvas : Control
         _routeVisuals.Clear();
         _hoverRoute = _selectedRoute = null;
         _hoverTable = _selectedTable = null;
-        FitToView();
+        _absentPositions = [];
+        _userChanged = true;
+        Fit();
+        InvalidateVisual();
+        LayoutReset?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// How the diagram is now: the tables the user moved, and the zoom and pan.
+    /// </summary>
+    public DiagramViewState CaptureViewState()
+    {
+        var moved = _editor?.MovedTables
+            .Select(placement => new DiagramSavedPosition(placement.Table.Schema, placement.Table.Name, placement.X, placement.Y))
+            ?? [];
+
+        return new DiagramViewState { Viewport = _viewport, Tables = [.. _absentPositions, .. moved] };
+    }
+
+    private void NotifyUserChange()
+    {
+        _userChanged = true;
+        ViewStateChanged?.Invoke(this, CaptureViewState());
+    }
+
+    private void ApplySavedState()
+    {
+        if (_editor is null)
+            return;
+
+        _editor.Reset();
+        _routeVisuals.Clear();
+        _hoverRoute = _selectedRoute = null;
+        _hoverTable = _selectedTable = null;
+        _absentPositions = [];
+
+        var saved = SavedState;
+        var byKey = _editor.Tables.ToDictionary(placement => TableDiagram.KeyOf(placement.Table.Schema, placement.Table.Name), placement => placement.Table);
+
+        foreach (var position in saved?.Tables ?? [])
+        {
+            if (byKey.TryGetValue(TableDiagram.KeyOf(position.Schema, position.Name), out var table))
+                _editor.MoveTo(table, position.X, position.Y);
+            else
+                _absentPositions.Add(position);
+        }
+
+        if (saved?.Viewport is { Zoom: > 0 } viewport)
+        {
+            _fitPending = false;
+            Viewport = viewport with { Zoom = Math.Clamp(viewport.Zoom, DiagramViewport.MinZoom, DiagramViewport.MaxZoom) };
+        }
+        else
+        {
+            _fitPending = true;
+            Fit();
+        }
+
         InvalidateVisual();
     }
 
@@ -173,14 +262,19 @@ public sealed class TableDiagramCanvas : Control
         else if (change.Property == LayoutProperty)
         {
             _editor = Layout is null ? null : new DiagramLayoutEditor(Layout);
+            _isDragging = false;
+            _dragTable = null;
+            _userChanged = false;
             _routeVisuals.Clear();
             _hoverRoute = _selectedRoute = null;
             _hoverTable = _selectedTable = null;
-            _isDragging = false;
-            _dragTable = null;
-            _fitPending = true;
-            FitToView();
+            _fitPending = false;
+            ApplySavedState();
             InvalidateArrange();
+        }
+        else if (change.Property == SavedStateProperty && !_userChanged)
+        {
+            ApplySavedState();
         }
     }
 
@@ -225,6 +319,7 @@ public sealed class TableDiagramCanvas : Control
             return;
 
         Viewport = _viewport.ZoomAt(Math.Pow(WheelZoomBase, e.Delta.Y), e.GetPosition(this));
+        NotifyUserChange();
         e.Handled = true;
     }
 
@@ -238,6 +333,7 @@ public sealed class TableDiagramCanvas : Control
 
         // The scale is relative to the start of the gesture.
         Viewport = _pinchStart.ZoomTo(_pinchStart.Zoom * e.Scale, e.ScaleOrigin);
+        NotifyUserChange();
         e.Handled = true;
     }
 
@@ -292,6 +388,7 @@ public sealed class TableDiagramCanvas : Control
             {
                 Viewport = _viewport.PanBy(position.X - _lastPoint.X, position.Y - _lastPoint.Y);
                 _lastPoint = position;
+                NotifyUserChange();
             }
 
             return;
@@ -364,6 +461,7 @@ public sealed class TableDiagramCanvas : Control
             _hoverTable = result.Placement;
 
         InvalidateVisual();
+        NotifyUserChange();
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
@@ -411,6 +509,7 @@ public sealed class TableDiagramCanvas : Control
     private void ZoomAroundCenter(double factor)
     {
         Viewport = _viewport.ZoomAt(factor, new Point(Bounds.Width / 2, Bounds.Height / 2));
+        NotifyUserChange();
     }
 
     private static double Distance(Point a, Point b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
