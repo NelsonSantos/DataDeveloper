@@ -48,6 +48,18 @@ Before running the suite, make sure nothing else listens on the published ports 
 
 Integration test classes that use the shared Docker databases belong to the `Database integration` xUnit collection (`[Collection(DatabaseIntegrationCollection.Name)]`), so they run one class at a time. They share the seeded tables: some write to `customers` while others create and drop tables with foreign keys to it, which deadlocks on Oracle (`ORA-00060`) and skews row counts when run in parallel. Add new database integration test classes to this collection.
 
+### Table diagram
+
+Run only the table diagram tests, which load tables and foreign keys through each provider's catalog:
+
+```bash
+RUN_DB_INTEGRATION_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.csproj --filter "FullyQualifiedName~TableDiagramIntegrationTests"
+```
+
+- They cover SQL Server, MySQL, PostgreSQL, Oracle and SQLite. Each run creates a parent and a child table with random names and drops them at the end.
+- To run only SQLite, which needs no Docker, filter on `FullyQualifiedName~TableDiagramIntegrationTests.SqLite`.
+- The layout, canvas and tab behavior are covered by the regular tests under `DataDeveloper.Tests/Diagram`.
+
 ### SSH tunnel
 
 The compose file also builds and starts an SSH server (`datadeveloper-integration-ssh`, published only on `127.0.0.1:2222`, user `tunnel`). The first start downloads the Alpine base image and the OpenSSH package. To start only what the tunnel tests need, besides the databases:
