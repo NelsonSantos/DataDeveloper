@@ -66,6 +66,7 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
         CreateTableCommand = ReactiveCommand.CreateFromTask<StyledElement>(CreateTableAsync);
         ImportFileCommand = ReactiveCommand.CreateFromTask<StyledElement>(ImportFileAsync);
         RefreshCommand = ReactiveCommand.CreateFromTask(Refresh);
+        OpenSchemaDiagramCommand = ReactiveCommand.Create(() => { OpenSchemaDiagram(); });
         MirrorEditorsIntoDocumentTabs();
         RestoreSessionOrAddDefaultEditor();
         SetupAutosave();
@@ -672,6 +673,9 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
     public void CancelAiRequests() => _aiChat?.CancelPendingRequest();
     public ReactiveCommand<string?, Unit> AddQueryEditorCommand { get; }
     public ReactiveCommand<StyledElement, Unit> CreateTableCommand { get; }
+
+    /// <summary>Opens the diagram of every table in the connection (subject to the table limit).</summary>
+    public ReactiveCommand<Unit, Unit> OpenSchemaDiagramCommand { get; }
     public ReactiveCommand<StyledElement, Unit> ImportFileCommand { get; }
     public ReactiveCommand<TabQueryEditorViewModel, bool> CloseTabQueryEditorCommand { get; }
     public ReactiveCommand<Unit, Unit> RefreshCommand { get; }
@@ -697,7 +701,7 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
     /// </summary>
     public TabTableDiagramViewModel OpenRelatedDiagram(DbObjectRef table) => OpenDiagram(TableDiagramScope.RelatedTo(table));
 
-    private TabTableDiagramViewModel OpenDiagram(TableDiagramScope scope)
+    public TabTableDiagramViewModel OpenDiagram(TableDiagramScope scope)
     {
         var existing = DocumentTabs.OfType<TabTableDiagramViewModel>().FirstOrDefault(diagram => diagram.Scope == scope);
         if (existing is not null)
