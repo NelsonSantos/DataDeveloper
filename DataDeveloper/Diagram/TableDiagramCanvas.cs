@@ -67,9 +67,6 @@ public sealed class TableDiagramCanvas : Control
     // Saved positions of tables that are not in this layout, kept so they are not lost when saving again.
     private List<DiagramSavedPosition> _absentPositions = [];
 
-    private DiagramViewport _pinchStart;
-    private bool _isPinching;
-
     private DiagramRelationshipRoute? _hoverRoute;
     private DiagramTablePlacement? _hoverTable;
     private DiagramRelationshipRoute? _selectedRoute;
@@ -84,8 +81,7 @@ public sealed class TableDiagramCanvas : Control
     {
         Focusable = true;
         ClipToBounds = true;
-        Pinch += OnPinch;
-        PinchEnded += (_, _) => _isPinching = false;
+        AddHandler(PointerTouchPadGestureMagnifyEvent, OnTouchPadMagnify);
         ActualThemeVariantChanged += (_, _) => UseThemePalette();
     }
 
@@ -125,9 +121,20 @@ public sealed class TableDiagramCanvas : Control
         get => _viewport;
         set
         {
-            _viewport = value;
+            SetViewport(value);
             InvalidateVisual();
         }
+    }
+
+    /// <summary>Raised when the zoom changes, whatever changed it.</summary>
+    public event EventHandler? ZoomChanged;
+
+    private void SetViewport(DiagramViewport value)
+    {
+        var zoomChanged = value.Zoom != _viewport.Zoom;
+        _viewport = value;
+        if (zoomChanged)
+            ZoomChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -250,6 +257,11 @@ public sealed class TableDiagramCanvas : Control
 
     public void ZoomOut() => ZoomAroundCenter(1 / KeyZoomFactor);
 
+    /// <summary>
+    /// Sets the zoom (within the limits) around the center of the visible area.
+    /// </summary>
+    public void SetZoom(double zoom) => ZoomAroundCenter(zoom / _viewport.Zoom);
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
@@ -304,7 +316,7 @@ public sealed class TableDiagramCanvas : Control
         if (_fitPending && finalSize.Width > 0 && finalSize.Height > 0 && _editor is not null)
         {
             _fitPending = false;
-            _viewport = DiagramViewport.Fit(_editor.ContentBounds, finalSize);
+            SetViewport(DiagramViewport.Fit(_editor.ContentBounds, finalSize));
         }
 
         return size;
@@ -323,16 +335,14 @@ public sealed class TableDiagramCanvas : Control
         e.Handled = true;
     }
 
-    private void OnPinch(object? sender, PinchEventArgs e)
+    private void OnTouchPadMagnify(object? sender, PointerDeltaEventArgs e)
     {
-        if (!_isPinching)
-        {
-            _isPinching = true;
-            _pinchStart = _viewport;
-        }
+        // The delta is how much the trackpad pinch grew (or shrank) since the previous event.
+        var magnification = e.Delta.X != 0 ? e.Delta.X : e.Delta.Y;
+        if (magnification == 0 || magnification <= -1)
+            return;
 
-        // The scale is relative to the start of the gesture.
-        Viewport = _pinchStart.ZoomTo(_pinchStart.Zoom * e.Scale, e.ScaleOrigin);
+        Viewport = _viewport.ZoomAt(1 + magnification, e.GetPosition(this));
         NotifyUserChange();
         e.Handled = true;
     }

@@ -30,6 +30,11 @@
             <Button x:Name="ZoomOutButton" Classes="toolbar-button" IsVisible="{Binding IsLoaded}" Click="OnZoomOutClick">
                 <TextBlock Text="&#xF06EC;" Classes="MaterialIcon" />
             </Button>
+            <diagram:DiagramZoomBox x:Name="ZoomBox"
+                                    Canvas="{Binding #DiagramCanvas}"
+                                    IsVisible="{Binding IsLoaded}"
+                                    Width="96" FontSize="13" Margin="4" VerticalAlignment="Center"
+                                    ToolTip.Tip="Zoom level" />
             <Button Classes="toolbar-button" IsVisible="{Binding IsLoaded}" Click="OnResetLayoutClick"
                     ToolTip.Tip="Put the tables back where they were placed">
                 <StackPanel Orientation="Horizontal" Spacing="5">
