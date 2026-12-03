@@ -4,6 +4,8 @@ using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Models;
 using DataDeveloper.Data.Models.Diagram;
 using DataDeveloper.Data.Services.Diagram;
+using DataDeveloper.Diagram;
+using DataDeveloper.Interfaces;
 using DataDeveloper.Models;
 using DataDeveloper.ViewModels;
 using Microsoft.Extensions.DependencyInjection;
@@ -352,6 +354,176 @@ public sealed class TabTableDiagramViewModelTests
 
         Assert.True(viewModel.IsLoaded);
         Assert.Equal(4, viewModel.Diagram!.Tables.Count);
+    }
+
+    private static TabTableDiagramViewModel CreateRemembering(
+        FakeStore store, TableDiagramScope? scope = null, TimeSpan? delay = null, Guid? connectionId = null)
+    {
+        return new TabTableDiagramViewModel(
+            scope ?? TableDiagramScope.AllTables(),
+            new FakeLoader { Tables = ["a"] },
+            new FakeLayout(),
+            Services,
+            _ => _ => new DiagramSize(100, 50),
+            tableLimit: 10,
+            viewStateStore: store,
+            connectionId: connectionId ?? Connection,
+            saveDelay: delay ?? TimeSpan.FromHours(1));
+    }
+
+    private static readonly Guid Connection = Guid.NewGuid();
+
+    private static DiagramViewState ViewState(double zoom) => new() { Viewport = new DiagramViewport(zoom, 0, 0) };
+
+    [Fact]
+    public async Task StartAsync_ReadsHowTheDiagramWasLeft_BeforeShowingIt()
+    {
+        var store = new FakeStore();
+        store.States[(Connection, "all")] = ViewState(0.5);
+        var viewModel = CreateRemembering(store);
+        DiagramViewState? whenLaidOut = null;
+        ((INotifyPropertyChanged)viewModel).PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(TabTableDiagramViewModel.LayoutResult))
+                whenLaidOut = viewModel.SavedViewState;
+        };
+
+        await viewModel.StartAsync();
+
+        Assert.Equal(ViewState(0.5), whenLaidOut);
+    }
+
+    [Fact]
+    public async Task EachScopeAndConnection_ReadsItsOwnState()
+    {
+        var store = new FakeStore();
+        store.States[(Connection, "all")] = ViewState(0.5);
+        var schema = CreateRemembering(store, TableDiagramScope.AllTables("dbo"));
+        var otherConnection = CreateRemembering(store, connectionId: Guid.NewGuid());
+
+        await schema.StartAsync();
+        await otherConnection.StartAsync();
+
+        Assert.Null(schema.SavedViewState);
+        Assert.Null(otherConnection.SavedViewState);
+    }
+
+    [Fact]
+    public void Close_SavesWhatIsWaiting()
+    {
+        var store = new FakeStore();
+        var viewModel = CreateRemembering(store);
+        viewModel.UpdateViewState(ViewState(0.5));
+        viewModel.UpdateViewState(ViewState(0.8));
+        Assert.Equal(0, store.Saves);
+
+        viewModel.Close();
+
+        Assert.Equal(1, store.Saves);
+        Assert.Equal(ViewState(0.8), store.States[(Connection, "all")]);
+    }
+
+    [Fact]
+    public void Close_WithoutChanges_SavesNothing()
+    {
+        var store = new FakeStore();
+
+        CreateRemembering(store).Close();
+
+        Assert.Equal(0, store.Saves);
+    }
+
+    [Fact]
+    public async Task Changes_AreSavedOnceAfterTheyStop()
+    {
+        var store = new FakeStore();
+        var viewModel = CreateRemembering(store, delay: TimeSpan.FromMilliseconds(50));
+
+        viewModel.UpdateViewState(ViewState(0.5));
+        viewModel.UpdateViewState(ViewState(0.8));
+        await store.Saved.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, store.Saves);
+        Assert.Equal(ViewState(0.8), store.States[(Connection, "all")]);
+    }
+
+    [Fact]
+    public async Task Refresh_KeepsTheLatestState()
+    {
+        var store = new FakeStore();
+        var viewModel = CreateRemembering(store);
+        await viewModel.StartAsync();
+        viewModel.UpdateViewState(ViewState(0.8));
+
+        await viewModel.RefreshAsync();
+
+        Assert.Equal(ViewState(0.8), viewModel.SavedViewState);
+    }
+
+    [Fact]
+    public void ResetViewState_ForgetsItAndDropsThePendingSave()
+    {
+        var store = new FakeStore();
+        store.States[(Connection, "all")] = ViewState(0.5);
+        var viewModel = CreateRemembering(store);
+        viewModel.UpdateViewState(ViewState(0.8));
+
+        viewModel.ResetViewState();
+        viewModel.Close();
+
+        Assert.Null(viewModel.SavedViewState);
+        Assert.Empty(store.States);
+        Assert.Equal(0, store.Saves);
+    }
+
+    [Fact]
+    public async Task AStoreThatFails_DoesNotBreakTheDiagram()
+    {
+        var viewModel = CreateRemembering(new FakeStore { Failure = new IOException("disk") });
+
+        await viewModel.StartAsync();
+        viewModel.UpdateViewState(ViewState(0.8));
+        viewModel.Close();
+
+        Assert.True(viewModel.IsLoaded);
+    }
+
+    private sealed class FakeStore : IDiagramViewStateStore
+    {
+        public Dictionary<(Guid, string), DiagramViewState> States { get; } = [];
+        public TaskCompletionSource Saved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Exception? Failure { get; init; }
+        public int Saves { get; private set; }
+
+        public DiagramViewState? Load(Guid connectionId, string scopeKey)
+        {
+            ThrowIfFailing();
+            return States.GetValueOrDefault((connectionId, scopeKey));
+        }
+
+        public void Save(Guid connectionId, string scopeKey, DiagramViewState state)
+        {
+            ThrowIfFailing();
+            Saves++;
+            States[(connectionId, scopeKey)] = state;
+            Saved.TrySetResult();
+        }
+
+        public void Delete(Guid connectionId, string scopeKey)
+        {
+            ThrowIfFailing();
+            States.Remove((connectionId, scopeKey));
+        }
+
+        public void DeleteConnection(Guid connectionId)
+        {
+        }
+
+        private void ThrowIfFailing()
+        {
+            if (Failure is not null)
+                throw Failure;
+        }
     }
 
     private sealed class FakeLoader : TableDiagramLoader

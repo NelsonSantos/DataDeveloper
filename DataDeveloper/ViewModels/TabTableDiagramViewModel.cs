@@ -7,7 +7,9 @@ using DataDeveloper.Data.Models.Diagram;
 using DataDeveloper.Data.Services.Diagram;
 using DataDeveloper.Diagram;
 using DataDeveloper.Enums;
+using DataDeveloper.Interfaces;
 using DataDeveloper.Models;
+using DataDeveloper.Services;
 using ReactiveUI;
 using ReactiveUI.Reactive;
 
@@ -43,6 +45,14 @@ public sealed class TabTableDiagramViewModel : BaseTabContent
     private readonly IDiagramLayout _layout;
     private readonly Func<TableDiagram, Func<DiagramTable, DiagramSize>> _measureFactory;
     private readonly int _tableLimit;
+    private readonly IDiagramViewStateStore? _viewStateStore;
+    private readonly Guid _connectionId;
+    private readonly TimeSpan _saveDelay;
+
+    private DiagramViewState? _savedViewState;
+    private bool _isViewStateRead;
+    private bool _hasUnsavedViewState;
+    private CancellationTokenSource? _pendingSave;
 
     private CancellationTokenSource? _cancellation;
     private int _runId;
@@ -65,7 +75,10 @@ public sealed class TabTableDiagramViewModel : BaseTabContent
         IDiagramLayout layout,
         IServiceProvider serviceProvider,
         Func<TableDiagram, Func<DiagramTable, DiagramSize>>? measureFactory = null,
-        int tableLimit = TableDiagramLoader.DefaultMaxTables)
+        int tableLimit = TableDiagramLoader.DefaultMaxTables,
+        IDiagramViewStateStore? viewStateStore = null,
+        Guid connectionId = default,
+        TimeSpan? saveDelay = null)
         : base(TabType.Diagram, scope.Title, canClose: true, serviceProvider)
     {
         Scope = scope;
@@ -73,6 +86,9 @@ public sealed class TabTableDiagramViewModel : BaseTabContent
         _layout = layout;
         _measureFactory = measureFactory ?? TableDiagramCanvas.CreateMeasure;
         _tableLimit = tableLimit;
+        _viewStateStore = viewStateStore;
+        _connectionId = connectionId;
+        _saveDelay = saveDelay ?? TimeSpan.FromMilliseconds(500);
 
         CancelCommand = ReactiveCommand.Create(Cancel);
         RefreshCommand = ReactiveCommand.CreateFromTask(RefreshAsync);
@@ -193,6 +209,98 @@ public sealed class TabTableDiagramViewModel : BaseTabContent
     }
 
     /// <summary>
+    /// How the user left this diagram: read from the store on the first load, then kept up to date.
+    /// </summary>
+    public DiagramViewState? SavedViewState
+    {
+        get => _savedViewState;
+        private set => this.RaiseAndSetIfChanged(ref _savedViewState, value);
+    }
+
+    /// <summary>
+    /// Takes how the diagram is now and saves it shortly after the user stops changing it.
+    /// </summary>
+    public void UpdateViewState(DiagramViewState state)
+    {
+        SavedViewState = state;
+        _hasUnsavedViewState = true;
+
+        CancelPendingSave();
+        _pendingSave = new CancellationTokenSource();
+        _ = SaveLaterAsync(_pendingSave.Token);
+    }
+
+    /// <summary>
+    /// Forgets how the user left the diagram, here and in the store.
+    /// </summary>
+    public void ResetViewState()
+    {
+        CancelPendingSave();
+        _hasUnsavedViewState = false;
+        SavedViewState = null;
+        UseStore(store => store.Delete(_connectionId, Scope.StorageKey));
+    }
+
+    /// <summary>
+    /// Saves now whatever is waiting to be saved.
+    /// </summary>
+    public void FlushViewState()
+    {
+        CancelPendingSave();
+        if (!_hasUnsavedViewState || _savedViewState is not { } state)
+            return;
+
+        _hasUnsavedViewState = false;
+        UseStore(store => store.Save(_connectionId, Scope.StorageKey, state));
+    }
+
+    private async Task SaveLaterAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(_saveDelay, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        FlushViewState();
+    }
+
+    private void CancelPendingSave()
+    {
+        _pendingSave?.Cancel();
+        _pendingSave?.Dispose();
+        _pendingSave = null;
+    }
+
+    private void ReadViewState()
+    {
+        if (_isViewStateRead)
+            return;
+
+        _isViewStateRead = true;
+        UseStore(store => SavedViewState = store.Load(_connectionId, Scope.StorageKey));
+    }
+
+    // Remembering the layout is a convenience: a store that fails must not break the diagram.
+    private void UseStore(Action<IDiagramViewStateStore> action)
+    {
+        if (_viewStateStore is null)
+            return;
+
+        try
+        {
+            action(_viewStateStore);
+        }
+        catch (Exception exception)
+        {
+            UnhandledErrorReporter.Log(exception, "Table diagram layout");
+        }
+    }
+
+    /// <summary>
     /// "12 tables, 9 relationships" for a loaded diagram.
     /// </summary>
     public string Summary => _diagram is null
@@ -239,12 +347,14 @@ public sealed class TabTableDiagramViewModel : BaseTabContent
     }
 
     /// <summary>
-    /// Stops whatever is running because the tab was closed; nothing is reported after this.
+    /// Stops whatever is running because the tab was closed and saves how the diagram was left; nothing is
+    /// reported after this.
     /// </summary>
     public void Close()
     {
         _runId++;
         _cancellation?.Cancel();
+        FlushViewState();
     }
 
     private async Task RunAsync()
@@ -270,6 +380,7 @@ public sealed class TabTableDiagramViewModel : BaseTabContent
             if (runId != _runId)
                 return;
 
+            ReadViewState();
             Diagram = diagram;
             LayoutResult = layout;
             this.RaisePropertyChanged(nameof(Summary));

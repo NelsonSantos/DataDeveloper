@@ -21,6 +21,7 @@ public sealed class DiagramLayoutEditor
     private readonly DiagramLayoutResult _original;
     private List<DiagramTablePlacement> _placements;
     private List<DiagramRelationshipRoute> _routes;
+    private readonly HashSet<DiagramTable> _moved = new(ReferenceEqualityComparer.Instance);
 
     public DiagramLayoutEditor(DiagramLayoutResult original)
     {
@@ -40,6 +41,11 @@ public sealed class DiagramLayoutEditor
     /// Whether any table was moved since the layout was set or last reset.
     /// </summary>
     public bool IsModified { get; private set; }
+
+    /// <summary>
+    /// The tables that were moved, where they are now, in drawing order.
+    /// </summary>
+    public IEnumerable<DiagramTablePlacement> MovedTables => _placements.Where(placement => _moved.Contains(placement.Table));
 
     /// <summary>
     /// The area the boxes and lines take. Starts as the size the layout reported, from the origin, and
@@ -90,6 +96,7 @@ public sealed class DiagramLayoutEditor
         _placements.RemoveAt(index);
         _placements.Add(moved);
         IsModified = true;
+        _moved.Add(table);
 
         var replaced = new List<(DiagramRelationshipRoute Old, DiagramRelationshipRoute New)>();
         var movedKey = TableDiagram.KeyOf(table.Schema, table.Name);
@@ -116,12 +123,22 @@ public sealed class DiagramLayoutEditor
     }
 
     /// <summary>
+    /// Moves a table to the given position, as <see cref="Move"/> does.
+    /// </summary>
+    public DiagramMoveResult? MoveTo(DiagramTable table, double x, double y)
+    {
+        var placement = Find(table);
+        return placement is null ? null : Move(table, x - placement.X, y - placement.Y);
+    }
+
+    /// <summary>
     /// Puts every table and line back where the layout placed them.
     /// </summary>
     public void Reset()
     {
         _placements = [.. _original.Tables];
         _routes = [.. _original.Routes];
+        _moved.Clear();
         IsModified = false;
     }
 

@@ -423,4 +423,153 @@ public sealed class TableDiagramCanvasTests
         Assert.Equal(TableBoxMetrics.HeaderHeight + 2 * TableBoxMetrics.RowHeight + TableBoxMetrics.BottomPadding, size.Height);
         Assert.InRange(size.Width, TableBoxMetrics.MinWidth, TableBoxMetrics.MaxWidth);
     }
+
+    private static DiagramTablePlacement PlacementOf(TableDiagramCanvas canvas, string name) =>
+        canvas.CurrentLayout!.Tables.Single(placement => placement.Table.Name == name);
+
+    private static List<DiagramViewState> Record(TableDiagramCanvas canvas)
+    {
+        var states = new List<DiagramViewState>();
+        canvas.ViewStateChanged += (_, state) => states.Add(state);
+        return states;
+    }
+
+    private static readonly DiagramViewState Saved = new()
+    {
+        Viewport = new DiagramViewport(0.5, 10, 20),
+        Tables = [new DiagramSavedPosition(null, "ORDER", 700, 40), new DiagramSavedPosition(null, "gone", 1, 2)]
+    };
+
+    [AvaloniaFact]
+    public void ASavedState_SetBeforeTheLayout_PlacesTheTablesAndRestoresZoomAndPan()
+    {
+        var canvas = new TableDiagramCanvas { SavedState = Saved };
+        var window = new Window { Width = 800, Height = 600, Content = canvas };
+        window.Show();
+
+        canvas.Layout = BuildLayout();
+
+        Assert.Equal((700d, 40d), (PlacementOf(canvas, "order").X, PlacementOf(canvas, "order").Y));
+        Assert.Equal((300d, 200d), (PlacementOf(canvas, "customer").X, PlacementOf(canvas, "customer").Y));
+        Assert.Equal(new DiagramViewport(0.5, 10, 20), canvas.Viewport);
+    }
+
+    [AvaloniaFact]
+    public void ASavedState_SetAfterTheLayout_IsAppliedToo()
+    {
+        var (_, canvas) = Show();
+        var states = Record(canvas);
+
+        canvas.SavedState = Saved;
+
+        Assert.Equal(700, PlacementOf(canvas, "order").X);
+        Assert.Equal(0.5, canvas.Viewport.Zoom);
+        Assert.Empty(states);
+    }
+
+    [AvaloniaFact]
+    public void ANewLayout_GetsTheSavedState()
+    {
+        var (_, canvas) = Show();
+        canvas.SavedState = Saved;
+
+        canvas.Layout = BuildLayout();
+
+        Assert.Equal(700, PlacementOf(canvas, "order").X);
+        Assert.Equal(new DiagramViewport(0.5, 10, 20), canvas.Viewport);
+    }
+
+    [AvaloniaFact]
+    public void ASavedStateWithoutViewport_FitsTheMovedDiagram()
+    {
+        var (_, canvas) = Show();
+
+        canvas.SavedState = new DiagramViewState { Tables = [new DiagramSavedPosition(null, "order", 2000, 0)] };
+
+        Assert.True(canvas.Viewport.Zoom < 0.5);
+    }
+
+    [AvaloniaFact]
+    public void ASavedZoomOutOfRange_IsClamped()
+    {
+        var (_, canvas) = Show();
+
+        canvas.SavedState = new DiagramViewState { Viewport = new DiagramViewport(100, 0, 0) };
+
+        Assert.Equal(DiagramViewport.MaxZoom, canvas.Viewport.Zoom);
+    }
+
+    [AvaloniaFact]
+    public void ZoomingWithTheWheel_ReportsTheViewport()
+    {
+        var (window, canvas) = Show();
+        var states = Record(canvas);
+
+        window.MouseWheel(new Point(400, 300), new Vector(0, 2));
+
+        Assert.Equal(canvas.Viewport, Assert.Single(states).Viewport);
+        Assert.Empty(states[0].Tables);
+    }
+
+    [AvaloniaFact]
+    public void DraggingATable_ReportsItsPosition()
+    {
+        var (window, canvas) = Show();
+        var states = Record(canvas);
+        var start = ToScreen(canvas, 50, 10);
+
+        window.MouseDown(start, MouseButton.Left);
+        window.MouseMove(start + new Vector(40, 30), RawInputModifiers.LeftMouseButton);
+        window.MouseUp(start + new Vector(40, 30), MouseButton.Left);
+
+        var position = Assert.Single(states[^1].Tables);
+        Assert.Equal("order", position.Name);
+        Assert.Equal(40, position.X, 6);
+        Assert.Equal(30, position.Y, 6);
+    }
+
+    [AvaloniaFact]
+    public void ClickingWithoutMoving_ReportsNothing()
+    {
+        var (window, canvas) = Show();
+        var states = Record(canvas);
+        var point = ToScreen(canvas, 50, 10);
+
+        window.MouseDown(point, MouseButton.Left);
+        window.MouseUp(point, MouseButton.Left);
+
+        Assert.Empty(states);
+    }
+
+    [AvaloniaFact]
+    public void SavingAgain_KeepsThePositionsOfTablesThatAreNotShown()
+    {
+        var (_, canvas) = Show();
+        canvas.SavedState = Saved;
+
+        canvas.ZoomIn();
+
+        var tables = canvas.CaptureViewState().Tables;
+        Assert.Contains(tables, position => position.Name == "gone");
+        Assert.Contains(tables, position => position.Name == "order" && position.X == 700);
+        Assert.Equal(2, tables.Count);
+    }
+
+    [AvaloniaFact]
+    public void ResetPositions_ForgetsEverythingSaved()
+    {
+        var (_, canvas) = Show();
+        canvas.SavedState = Saved;
+        var states = Record(canvas);
+        var resets = 0;
+        canvas.LayoutReset += (_, _) => resets++;
+
+        canvas.ResetPositions();
+
+        Assert.Equal(1, resets);
+        Assert.Empty(states);
+        Assert.Equal(0, PlacementOf(canvas, "order").X);
+        Assert.Empty(canvas.CaptureViewState().Tables);
+        Assert.Equal(1, canvas.Viewport.Zoom);
+    }
 }

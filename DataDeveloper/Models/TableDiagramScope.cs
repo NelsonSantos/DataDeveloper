@@ -25,6 +25,13 @@ public sealed record TableDiagramScope
 
     public static TableDiagramScope RelatedTo(DbObjectRef table) => new() { Table = table };
 
+    /// <summary>
+    /// Identifies the diagram within its connection, to keep how the user left it.
+    /// </summary>
+    public string StorageKey => Table is { } table
+        ? $"table:{table.Schema}\u001f{table.Name}"
+        : Schema is null ? "all" : $"schema:{Schema}";
+
     public string Title => Table is not null
         ? $"Diagram: {Table.QualifiedName}"
         : string.IsNullOrEmpty(Schema) ? "Diagram" : $"Diagram: {Schema}";

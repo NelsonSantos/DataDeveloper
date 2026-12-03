@@ -93,6 +93,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
     private readonly ObservableCollection<string> _availableDatabaseNames = new();
 
     private readonly IAiConnectionCleanup? _aiConnectionCleanup;
+    private readonly IDiagramViewStateStore? _diagramViewStateStore;
 
     public ConnectionSelectorViewModel(
         IConnectionSettingsRepository connectionSettingsRepository,
@@ -104,9 +105,11 @@ public class ConnectionSelectorViewModel : ViewModelBase
         DatabaseProviderFactoryService databaseProviderFactoryService,
         ISecretStore secretStore,
         IDialogService dialogService,
-        IAiConnectionCleanup? aiConnectionCleanup = null)
+        IAiConnectionCleanup? aiConnectionCleanup = null,
+        IDiagramViewStateStore? diagramViewStateStore = null)
     {
         _aiConnectionCleanup = aiConnectionCleanup;
+        _diagramViewStateStore = diagramViewStateStore;
         _connectionSettingsRepository = connectionSettingsRepository;
         _connectionGroupRepository = connectionGroupRepository;
         _connectionGroupDialogService = connectionGroupDialogService;
@@ -340,6 +343,7 @@ public class ConnectionSelectorViewModel : ViewModelBase
             {
                 _connectionSettingsRepository.Delete(connection);
                 _aiConnectionCleanup?.Forget(connection.Id);
+                _diagramViewStateStore?.DeleteConnection(connection.Id);
             });
             _allConnections.Remove(connection);
         }

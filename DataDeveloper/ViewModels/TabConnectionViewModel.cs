@@ -714,7 +714,9 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
             scope,
             new TableDiagramLoader(new SchemaMetadataService(ConnectionSettings)),
             new MsaglDiagramLayout(),
-            ServiceProvider);
+            ServiceProvider,
+            viewStateStore: ServiceProvider.GetService<IDiagramViewStateStore>(),
+            connectionId: ConnectionSettings.Id);
 
         DocumentTabs.Add(diagram);
         DiagramActivationRequested?.Invoke(this, diagram);
