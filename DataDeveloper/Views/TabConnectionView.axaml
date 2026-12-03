@@ -111,6 +111,15 @@
                                             <TextBlock Classes="toolbar-label" Text="New query" />
                                         </StackPanel>
                                     </Button>
+                                    <Button
+                                        Classes="toolbar-button"
+                                        Command="{Binding OpenSchemaDiagramCommand}"
+                                        ToolTip.Tip="Show diagram">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <TextBlock Text="&#xF0AA2;" Classes="MaterialIcon" />
+                                            <TextBlock Classes="toolbar-label" Text="Diagram" />
+                                        </StackPanel>
+                                    </Button>
                                 </controls:CompactToolbar>
                                 <TreeView
                                     Grid.Row="1" 

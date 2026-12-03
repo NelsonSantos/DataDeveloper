@@ -289,6 +289,17 @@ public class TabConnectionSessionTests
     }
 
     [Fact]
+    public async Task OpenSchemaDiagramCommand_OpensTheWholeSchemaDiagram()
+    {
+        using var context = CreateConnectionContext();
+
+        await context.ViewModel.OpenSchemaDiagramCommand.Execute().ToTask();
+
+        var diagram = Assert.Single(context.ViewModel.DocumentTabs.OfType<TabTableDiagramViewModel>());
+        Assert.Equal(TableDiagramScope.AllTables(), diagram.Scope);
+    }
+
+    [Fact]
     public void CloseDiagram_RemovesTheTab()
     {
         using var context = CreateConnectionContext();

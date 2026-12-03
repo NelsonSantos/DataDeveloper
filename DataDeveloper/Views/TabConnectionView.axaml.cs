@@ -18,6 +18,7 @@ using DataDeveloper.Data;
 using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Models;
 using DataDeveloper.Data.Services.Metadata;
+using DataDeveloper.Data.Services.SqlDialects;
 using DataDeveloper.Services;
 using DataDeveloper.ViewModels;
 using Avalonia.Input.Platform;
@@ -495,6 +496,19 @@ public partial class TabConnectionView : UserControl
                 items.Add(new Separator());
 
             items.Add(new MenuItem { Header = "SQL Scripts", ItemsSource = sqlScriptItems });
+        }
+
+        var diagramEntry = DiagramMenuEntry.For(node, SqlDialect.For(viewModel.ConnectionSettings.DatabaseType));
+        if (diagramEntry is not null)
+        {
+            if (items.Count > 0)
+                items.Add(new Separator());
+
+            items.Add(CreateMenuItem(diagramEntry.Header, () =>
+            {
+                viewModel.OpenDiagram(diagramEntry.Scope);
+                return Task.CompletedTask;
+            }));
         }
 
         if (node.NodeType == NodeType.Tables)
