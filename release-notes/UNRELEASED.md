@@ -11,8 +11,74 @@
   - Move the repeated toolbar button visuals into shared styles (`toolbar-button`, `toolbar-label`) in `App.axaml`.
   - Add name tooltips to all Schema Explorer toolbar buttons.
   - New query now follows the other buttons instead of being right-aligned.
+- **#107 Table diagram: model and loader for all providers** (https://github.com/NelsonSantos/DataDeveloper/pull/107)
+- **#108 Table diagram: automatic layout** (https://github.com/NelsonSantos/DataDeveloper/pull/108)
+- **#109 Table diagram: canvas with zoom, pan and table boxes** (https://github.com/NelsonSantos/DataDeveloper/pull/109)
+- **#110 Table diagram: drag tables to reposition** (https://github.com/NelsonSantos/DataDeveloper/pull/110)
+- **#111 feat: table diagram tab with progress, cancel and table limit** (https://github.com/NelsonSantos/DataDeveloper/pull/111)
+  - Diagram opens as a dock tab (`TabTableDiagramViewModel` / `TabTableDiagramView`) with toolbar: refresh, fit, zoom, reset layout.
+  - Loading shows progress with a Cancel button; errors and cancellation are shown in the tab with retry.
+  - When the schema exceeds the table limit (100) the tab asks to load the first N or all.
+  - Dock now binds to `DocumentTabs`, which mirrors query editors and holds diagrams; session/autosave logic untouched.
+  - Opening the same scope twice reuses the tab; closing cancels a running load.
+  - No entry points yet (#105).
+- **#114 feat: show diagram from the Schema Explorer** (https://github.com/NelsonSantos/DataDeveloper/pull/114)
+  - Tables folder context menu: "Show diagram" opens the whole schema (subject to the table limit).
+  - Table context menu: "Show diagram" opens the table and the tables related to it by foreign key.
+  - Schema Explorer toolbar: new "Diagram" button, following the compact toolbar pattern.
+  - The node-to-entry decision lives in `DiagramMenuEntry`, unit tested for every node type and all five providers.
+- **#115 feat: remember table diagram layout** (https://github.com/NelsonSantos/DataDeveloper/pull/115)
+  - The table diagram remembers table positions, zoom and pan, separately for each connection and diagram scope (all tables, a schema, or one table with its related ones).
+  - The state is stored in the local SQLite database (`diagram_view_state`), saved 500 ms after the last change and when the tab is closed.
+  - On reopening, the saved positions are applied over the automatic layout. New tables keep their automatic position; positions of tables not currently shown are preserved.
+  - "Reset layout" forgets the saved state, and deleting a connection removes its saved layouts.
+  - Provider independent: works the same for every supported database.
+  - A change made within the last 500 ms before quitting the whole application may not be saved.
+  - Closes #112
+- **#116 feat: zoom level control in the table diagram** (https://github.com/NelsonSantos/DataDeveloper/pull/116)
+  - The table diagram toolbar has an editable zoom list with 25%, 50%, 75%, 100%, 150%, 200% and "Fit".
+  - It follows the canvas zoom (mouse wheel, trackpad pinch, buttons, shortcuts and restored layout).
+  - Choosing an entry applies it at once; a typed value is applied on Enter or when leaving the box. Zooming is around the center of the visible area, clamped to 5%–400%. Invalid text or Escape restores the current value.
+  - Fixes the macOS trackpad pinch: the canvas listened to the touch screen pinch event, which never fired. Touch screen pinch is not handled.
+  - Provider independent: works the same for every supported database.
+  - Closes #113
+- **#117 docs: table diagram documentation and notices** (https://github.com/NelsonSantos/DataDeveloper/pull/117)
+  - `README.md`: user section on the table diagram and an item in the feature list.
+  - `TESTS.md`: how to run the opt-in diagram integration tests.
+  - `THIRD_PARTY_NOTICES.md`: `Microsoft.Msagl` 1.1.6 (MIT).
+  - `TODOS.md`: ticks the table flowchart visualization item.
+  - Closes #106
+- **#118 feat: table diagram** (https://github.com/NelsonSantos/DataDeveloper/pull/118)
+  - Table diagram for all supported databases (SQL Server, Oracle, MySQL, PostgreSQL and SQLite).
+  - Model and loader of tables, columns and foreign keys from each provider's catalog.
+  - Automatic layout with `Microsoft.Msagl` (MIT).
+  - Canvas with table boxes, zoom, pan and table dragging.
+  - Dock tab with progress, cancel and a 100 table limit that can be overridden.
+  - "Show diagram" on the Tables folder and on a table, and a Diagram button in the Schema Explorer toolbar.
+  - Positions, zoom and pan remembered per connection and diagram in the local SQLite database.
+  - Zoom level list in the toolbar, and macOS trackpad pinch.
+  - README, TESTS.md, third-party notices and TODOS.md updated.
+  - Closes #100
+  - Closes #101
+  - Closes #102
+  - Closes #103
+  - Closes #104
+  - Closes #105
+  - Closes #106
+  - Closes #112
+  - Closes #113
 
 ## Included Commits
+- eea180e Merge pull request #118 from NelsonSantos/feature/table-diagram-dev
+- 42b6db6 Merge pull request #117 from NelsonSantos/feature/table-diagram/106-docs
+- 28a7919 Merge pull request #116 from NelsonSantos/feature/table-diagram/113-zoom-level
+- c2eab07 Merge pull request #115 from NelsonSantos/feature/table-diagram/112-remember-layout
+- 5a30862 Merge pull request #114 from NelsonSantos/feature/table-diagram/105-entry-points
+- a9116c5 Merge pull request #111 from NelsonSantos/feature/table-diagram/104-diagram-tab
+- 3ae594c Merge pull request #110 from NelsonSantos/feature/table-diagram/103-drag-tables
+- 0a2ece3 Merge pull request #109 from NelsonSantos/feature/table-diagram/102-diagram-canvas
+- d036cdc Merge pull request #108 from NelsonSantos/feature/table-diagram/101-automatic-layout
+- cd2a51e Merge pull request #107 from NelsonSantos/feature/table-diagram/100-model-and-loader
 - 5f09755 Merge pull request #96 from NelsonSantos/feature/schema-explorer-toolbar
 - 41b4c92 Merge remote-tracking branch 'origin/main' into feature/schema-explorer-toolbar
 - 6868178 Merge pull request #99 from NelsonSantos/feature/ssh-host-key-test-hang
