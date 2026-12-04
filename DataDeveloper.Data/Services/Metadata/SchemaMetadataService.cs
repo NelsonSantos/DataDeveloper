@@ -192,6 +192,15 @@ public sealed class SchemaMetadataService
     }
 
     /// <summary>
+    /// Reads only the table's foreign keys, one row per constraint column.
+    /// </summary>
+    public async Task<IReadOnlyList<ForeignKeyColumnModel>> GetForeignKeysAsync(DbObjectRef table, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await QueryTableAsync<ForeignKeyColumnModel>(connection, _catalog.GetForeignKeysStatement(), table, cancellationToken);
+    }
+
+    /// <summary>
     /// Reads the table's indexes, excluding the ones backing primary key or unique constraints.
     /// </summary>
     public async Task<IReadOnlyList<IndexColumnModel>> GetIndexesAsync(DbObjectRef table, CancellationToken cancellationToken = default)

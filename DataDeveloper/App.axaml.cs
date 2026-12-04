@@ -97,6 +97,7 @@ public partial class App : Application
         services.AddSingleton<IRecentFilesService, RecentFilesService>();
         services.AddSingleton<IRecentConnectionsService, RecentConnectionsService>();
         services.AddSingleton<ISessionTabStore, SessionTabStore>();
+        services.AddSingleton<IDiagramViewStateStore, SqliteDiagramViewStateStore>();
         services.AddSingleton<DatabaseProviderFactoryService>();
         services.AddSingleton<ISshHostKeyStore, SqliteSshHostKeyStore>();
         services.AddSingleton<ISshHostKeyPrompt, SshHostKeyDialogPrompt>();
@@ -122,6 +123,7 @@ public partial class App : Application
         resolver.Register<TabQueryEditorViewModel, TabQueryEditorView>();
         resolver.Register<TabDataGridViewModel, TabDataGridView>();
         resolver.Register<TabMessageViewModel, TabMessageView>();
+        resolver.Register<TabTableDiagramViewModel, TabTableDiagramView>();
         resolver.Register<ConnectionSelectorViewModel, ConnectionSelectorDialog>();
         resolver.Register<ManageConnectionGroupsViewModel, ManageConnectionGroupsDialog>();
         resolver.Register<ExportConnectionsOptionsViewModel, ExportConnectionsOptionsDialog>();

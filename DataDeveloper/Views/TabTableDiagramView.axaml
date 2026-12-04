@@ -1,0 +1,105 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:DataDeveloper.ViewModels"
+             xmlns:controls="clr-namespace:DataDeveloper.Controls"
+             xmlns:diagram="clr-namespace:DataDeveloper.Diagram"
+             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             x:Class="DataDeveloper.Views.TabTableDiagramView"
+             x:DataType="vm:TabTableDiagramViewModel">
+    <Grid RowDefinitions="Auto,Auto,*">
+        <controls:CompactToolbar Grid.Row="0" Background="#3C3F41">
+            <Button Classes="toolbar-button"
+                    Command="{Binding RefreshCommand}"
+                    ToolTip.Tip="Reload the tables and relationships">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                    <TextBlock Text="&#xF0450;" Classes="MaterialIcon" />
+                    <TextBlock Classes="toolbar-label" Text="Refresh" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="FitButton" Classes="toolbar-button" IsVisible="{Binding IsLoaded}" Click="OnFitClick">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                    <TextBlock Text="&#xF18F4;" Classes="MaterialIcon" />
+                    <TextBlock Classes="toolbar-label" Text="Fit" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="ZoomInButton" Classes="toolbar-button" IsVisible="{Binding IsLoaded}" Click="OnZoomInClick">
+                <TextBlock Text="&#xF06ED;" Classes="MaterialIcon" />
+            </Button>
+            <Button x:Name="ZoomOutButton" Classes="toolbar-button" IsVisible="{Binding IsLoaded}" Click="OnZoomOutClick">
+                <TextBlock Text="&#xF06EC;" Classes="MaterialIcon" />
+            </Button>
+            <diagram:DiagramZoomBox x:Name="ZoomBox"
+                                    Canvas="{Binding #DiagramCanvas}"
+                                    IsVisible="{Binding IsLoaded}"
+                                    Width="96" FontSize="13" Margin="4" VerticalAlignment="Center"
+                                    ToolTip.Tip="Zoom level" />
+            <Button Classes="toolbar-button" IsVisible="{Binding IsLoaded}" Click="OnResetLayoutClick"
+                    ToolTip.Tip="Put the tables back where they were placed">
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                    <TextBlock Text="&#xF099B;" Classes="MaterialIcon" />
+                    <TextBlock Classes="toolbar-label" Text="Reset layout" />
+                </StackPanel>
+            </Button>
+            <TextBlock Classes="toolbar-label" Margin="12,4,0,0" Foreground="Gray"
+                       IsVisible="{Binding IsLoaded}" Text="{Binding Summary}" />
+        </controls:CompactToolbar>
+
+        <Border Grid.Row="1" Background="#33B8860B" Padding="10,6" IsVisible="{Binding HasTruncationNotice}">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="&#xF002A;" Classes="MaterialIcon" Foreground="Goldenrod" />
+                <TextBlock Text="{Binding TruncationNotice}" VerticalAlignment="Center" />
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="2" Background="{DynamicResource WindowBackground}">
+            <diagram:TableDiagramCanvas x:Name="DiagramCanvas"
+                                        Diagram="{Binding Diagram}"
+                                        SavedState="{Binding SavedViewState}"
+                                        Layout="{Binding LayoutResult}"
+                                        IsVisible="{Binding IsLoaded}" />
+
+            <StackPanel x:Name="LoadingPanel" IsVisible="{Binding IsLoading}"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Width="360">
+                <TextBlock Text="{Binding ProgressText}" HorizontalAlignment="Center" />
+                <ProgressBar IsIndeterminate="{Binding IsProgressIndeterminate}"
+                             Minimum="0" Maximum="{Binding ProgressMaximum}" Value="{Binding ProgressValue}" />
+                <Button Classes="dialog-button" HorizontalAlignment="Center" Content="Cancel"
+                        Command="{Binding CancelCommand}" />
+            </StackPanel>
+
+            <StackPanel x:Name="LimitPanel" IsVisible="{Binding IsConfirmingLimit}"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16" MaxWidth="460">
+                <TextBlock Text="{Binding LimitWarningText}" TextWrapping="Wrap" TextAlignment="Center" />
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                    <Button Classes="dialog-button primary"
+                            Content="{Binding TableLimit, StringFormat='Load first {0}'}"
+                            Command="{Binding LoadUpToLimitCommand}" />
+                    <Button Classes="dialog-button"
+                            Content="{Binding TotalTables, StringFormat='Load all {0}'}"
+                            Command="{Binding LoadAllCommand}" />
+                    <Button Classes="dialog-button" Content="Cancel" Command="{Binding CancelCommand}" />
+                </StackPanel>
+            </StackPanel>
+
+            <StackPanel x:Name="ErrorPanel" IsVisible="{Binding HasError}"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" MaxWidth="520">
+                <TextBlock Text="Could not load the diagram." HorizontalAlignment="Center" FontWeight="SemiBold" />
+                <SelectableTextBlock Text="{Binding ErrorMessage}" TextWrapping="Wrap" />
+                <Button Classes="dialog-button" HorizontalAlignment="Center" Content="Try again"
+                        Command="{Binding RefreshCommand}" />
+            </StackPanel>
+
+            <StackPanel x:Name="CancelledPanel" IsVisible="{Binding IsCancelled}"
+                        HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
+                <TextBlock Text="Loading was cancelled." HorizontalAlignment="Center" />
+                <Button Classes="dialog-button" HorizontalAlignment="Center" Content="Load again"
+                        Command="{Binding RefreshCommand}" />
+            </StackPanel>
+
+            <TextBlock x:Name="EmptyText" IsVisible="{Binding IsEmpty}" Text="There are no tables to show."
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Grid>
+    </Grid>
+</UserControl>

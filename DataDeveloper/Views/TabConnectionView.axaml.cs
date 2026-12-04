@@ -18,6 +18,7 @@ using DataDeveloper.Data;
 using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Models;
 using DataDeveloper.Data.Services.Metadata;
+using DataDeveloper.Data.Services.SqlDialects;
 using DataDeveloper.Services;
 using DataDeveloper.ViewModels;
 using Avalonia.Input.Platform;
@@ -120,7 +121,8 @@ public partial class TabConnectionView : UserControl
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
-            _viewModel.QueryEditors.CollectionChanged -= OnQueryEditorsChanged;
+            _viewModel.DocumentTabs.CollectionChanged -= OnQueryEditorsChanged;
+            _viewModel.DiagramActivationRequested -= OnDiagramActivationRequested;
             _viewModel.AiChatRevealRequested -= OnAiChatRevealRequested;
             _viewModel.CaptureLayouts = null;
         }
@@ -140,7 +142,8 @@ public partial class TabConnectionView : UserControl
         SchemaExplorerTools.Add(new ConnectionToolItem("Schema Explorer", _viewModel));
         AiChatTools.Add(new AiChatToolItem("AI Assistant", _viewModel.AiChat));
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
-        _viewModel.QueryEditors.CollectionChanged += OnQueryEditorsChanged;
+        _viewModel.DocumentTabs.CollectionChanged += OnQueryEditorsChanged;
+        _viewModel.DiagramActivationRequested += OnDiagramActivationRequested;
         _viewModel.AiChatRevealRequested += OnAiChatRevealRequested;
         _viewModel.CaptureLayouts = CaptureSidePanelLayouts;
     }
@@ -176,11 +179,46 @@ public partial class TabConnectionView : UserControl
     // when it confirms, the editor leaves QueryEditors and Dock removes the document itself.
     private void OnDockableClosing(object? sender, DockableClosingEventArgs e)
     {
-        if (_viewModel is null || e.Dockable is not IDocument { Context: TabQueryEditorViewModel editor })
+        if (_viewModel is null)
+            return;
+
+        // A diagram has nothing to save: it stops its load, leaves the tabs and Dock removes the document.
+        if (e.Dockable is IDocument { Context: TabTableDiagramViewModel diagram })
+        {
+            e.Cancel = true;
+            _viewModel.CloseDiagram(diagram);
+            return;
+        }
+
+        if (e.Dockable is not IDocument { Context: TabQueryEditorViewModel editor })
             return;
 
         e.Cancel = true;
         _ = CloseEditorsAsync([editor]);
+    }
+
+    // Dock generates the document of a new diagram tab after the tab was added; bring it to the front once it exists.
+    private void OnDiagramActivationRequested(object? sender, TabTableDiagramViewModel diagram)
+    {
+        Dispatcher.UIThread.Post(() => ActivateDocument(diagram), DispatcherPriority.Background);
+    }
+
+    private void ActivateDocument(object item)
+    {
+        if (ConnectionDock.Factory is not { } factory || factory.GetContainerFromItem(item) is not IDockable document)
+            return;
+
+        _isSyncingActiveEditor = true;
+        try
+        {
+            factory.SetActiveDockable(document);
+            if (document.Owner is IDock owner)
+                factory.SetFocusedDockable(owner, document);
+        }
+        finally
+        {
+            _isSyncingActiveEditor = false;
+        }
     }
 
     private async Task CloseEditorsAsync(IReadOnlyList<TabQueryEditorViewModel> editors)
@@ -458,6 +496,19 @@ public partial class TabConnectionView : UserControl
                 items.Add(new Separator());
 
             items.Add(new MenuItem { Header = "SQL Scripts", ItemsSource = sqlScriptItems });
+        }
+
+        var diagramEntry = DiagramMenuEntry.For(node, SqlDialect.For(viewModel.ConnectionSettings.DatabaseType));
+        if (diagramEntry is not null)
+        {
+            if (items.Count > 0)
+                items.Add(new Separator());
+
+            items.Add(CreateMenuItem(diagramEntry.Header, () =>
+            {
+                viewModel.OpenDiagram(diagramEntry.Scope);
+                return Task.CompletedTask;
+            }));
         }
 
         if (node.NodeType == NodeType.Tables)

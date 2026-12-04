@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using DataDeveloper.Data;
 using DataDeveloper.Data.Ai;
+using DataDeveloper.Data.Services.Diagram;
 using DataDeveloper.Data.Services.Metadata;
 using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Interfaces;
@@ -65,6 +66,8 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
         CreateTableCommand = ReactiveCommand.CreateFromTask<StyledElement>(CreateTableAsync);
         ImportFileCommand = ReactiveCommand.CreateFromTask<StyledElement>(ImportFileAsync);
         RefreshCommand = ReactiveCommand.CreateFromTask(Refresh);
+        OpenSchemaDiagramCommand = ReactiveCommand.Create(() => { OpenSchemaDiagram(); });
+        MirrorEditorsIntoDocumentTabs();
         RestoreSessionOrAddDefaultEditor();
         SetupAutosave();
         this.WhenAnyValue(vm => vm.SelectedEditor).Subscribe(_ =>
@@ -580,6 +583,8 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
     public void ReleaseTunnel()
     {
         _isClosed = true;
+        foreach (var diagram in DocumentTabs.OfType<TabTableDiagramViewModel>())
+            diagram.Close();
         _tunnel?.Dispose();
         _tunnel = null;
     }
@@ -668,11 +673,104 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
     public void CancelAiRequests() => _aiChat?.CancelPendingRequest();
     public ReactiveCommand<string?, Unit> AddQueryEditorCommand { get; }
     public ReactiveCommand<StyledElement, Unit> CreateTableCommand { get; }
+
+    /// <summary>Opens the diagram of every table in the connection (subject to the table limit).</summary>
+    public ReactiveCommand<Unit, Unit> OpenSchemaDiagramCommand { get; }
     public ReactiveCommand<StyledElement, Unit> ImportFileCommand { get; }
     public ReactiveCommand<TabQueryEditorViewModel, bool> CloseTabQueryEditorCommand { get; }
     public ReactiveCommand<Unit, Unit> RefreshCommand { get; }
     public ObservableCollection<SchemaNode> RootConnections { get; } = new();
     public ObservableCollection<TabQueryEditorViewModel> QueryEditors { get; } = new();
+
+    /// <summary>
+    /// Everything shown as a document tab of the connection: the query editors, in the order of
+    /// <see cref="QueryEditors"/>, and the table diagrams. The dock is bound to this.
+    /// </summary>
+    public ObservableCollection<BaseTabContent> DocumentTabs { get; } = new();
+
+    /// <summary>Raised when a diagram tab was opened or asked for again, so the view can bring it to the front.</summary>
+    public event EventHandler<TabTableDiagramViewModel>? DiagramActivationRequested;
+
+    /// <summary>
+    /// Opens the diagram of the connection's tables in a new tab, or brings the tab that already shows it to the front.
+    /// </summary>
+    public TabTableDiagramViewModel OpenSchemaDiagram(string? schema = null) => OpenDiagram(TableDiagramScope.AllTables(schema));
+
+    /// <summary>
+    /// Opens the diagram of a table and the tables related to it in a new tab, or brings the tab that already shows it to the front.
+    /// </summary>
+    public TabTableDiagramViewModel OpenRelatedDiagram(DbObjectRef table) => OpenDiagram(TableDiagramScope.RelatedTo(table));
+
+    public TabTableDiagramViewModel OpenDiagram(TableDiagramScope scope)
+    {
+        var existing = DocumentTabs.OfType<TabTableDiagramViewModel>().FirstOrDefault(diagram => diagram.Scope == scope);
+        if (existing is not null)
+        {
+            DiagramActivationRequested?.Invoke(this, existing);
+            return existing;
+        }
+
+        var diagram = new TabTableDiagramViewModel(
+            scope,
+            new TableDiagramLoader(new SchemaMetadataService(ConnectionSettings)),
+            new MsaglDiagramLayout(),
+            ServiceProvider,
+            viewStateStore: ServiceProvider.GetService<IDiagramViewStateStore>(),
+            connectionId: ConnectionSettings.Id);
+
+        DocumentTabs.Add(diagram);
+        DiagramActivationRequested?.Invoke(this, diagram);
+        _ = diagram.StartAsync();
+        return diagram;
+    }
+
+    /// <summary>
+    /// Closes a diagram tab, stopping its load if it is still running.
+    /// </summary>
+    public void CloseDiagram(TabTableDiagramViewModel diagram)
+    {
+        diagram.Close();
+        DocumentTabs.Remove(diagram);
+    }
+
+    // The editors keep their own list (session, autosave, selection); the dock shows this one, which also holds the diagrams.
+    private void MirrorEditorsIntoDocumentTabs()
+    {
+        foreach (var editor in QueryEditors)
+            DocumentTabs.Add(editor);
+
+        QueryEditors.CollectionChanged += (_, e) =>
+        {
+            switch (e.Action)
+            {
+                case NotifyCollectionChangedAction.Add when e.NewItems is not null:
+                    var position = e.NewStartingIndex;
+                    foreach (TabQueryEditorViewModel editor in e.NewItems)
+                    {
+                        if (position >= QueryEditors.Count - e.NewItems.Count)
+                            DocumentTabs.Add(editor);
+                        else
+                            DocumentTabs.Insert(position == 0 ? 0 : DocumentTabs.IndexOf(QueryEditors[position - 1]) + 1, editor);
+                        position++;
+                    }
+
+                    break;
+
+                case NotifyCollectionChangedAction.Remove when e.OldItems is not null:
+                    foreach (TabQueryEditorViewModel editor in e.OldItems)
+                        DocumentTabs.Remove(editor);
+                    break;
+
+                default:
+                    // Move, replace and reset: put the editors back in order ahead of the diagrams.
+                    foreach (var editor in DocumentTabs.OfType<TabQueryEditorViewModel>().ToList())
+                        DocumentTabs.Remove(editor);
+                    for (var index = 0; index < QueryEditors.Count; index++)
+                        DocumentTabs.Insert(index, QueryEditors[index]);
+                    break;
+            }
+        };
+    }
 
     /// <summary>The query editors, most recently selected first (the order Ctrl+Tab and the switcher use).</summary>
     public IReadOnlyList<TabQueryEditorViewModel> EditorsByRecentUse => _recentEditors.Order(QueryEditors);

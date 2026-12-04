@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using DataDeveloper.Models;
 using DataDeveloper.ViewModels;
 using Dock.Model.Avalonia.Controls;
 using Dock.Model.Core;
@@ -33,6 +34,21 @@ public sealed class ConnectionDockItemContainerGenerator : DockItemContainerGene
         if (!DocumentOperations.HasFlag(DockOperationMask.Window))
             container.CanFloat = false;
 
+        // Other documents (table diagrams) carry no unsaved state; their tab only follows their name.
+        if (item is BaseTabContent tab and not TabQueryEditorViewModel)
+        {
+            container.Title = tab.Name;
+            PropertyChangedEventHandler nameHandler = (_, e) =>
+            {
+                if (e.PropertyName == nameof(BaseTabContent.Name))
+                    container.Title = tab.Name;
+            };
+
+            tab.PropertyChanged += nameHandler;
+            _editorHandlers.AddOrUpdate(container, nameHandler);
+            return;
+        }
+
         if (item is not TabQueryEditorViewModel editor)
             return;
 
@@ -52,9 +68,9 @@ public sealed class ConnectionDockItemContainerGenerator : DockItemContainerGene
 
     public override void ClearDocumentContainer(IItemsSourceDock dock, IDockable container, object? item)
     {
-        if (item is TabQueryEditorViewModel editor && _editorHandlers.TryGetValue(container, out var handler))
+        if (item is BaseTabContent tab && _editorHandlers.TryGetValue(container, out var handler))
         {
-            editor.PropertyChanged -= handler;
+            tab.PropertyChanged -= handler;
             _editorHandlers.Remove(container);
         }
 

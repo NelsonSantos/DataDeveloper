@@ -111,6 +111,15 @@
                                             <TextBlock Classes="toolbar-label" Text="New query" />
                                         </StackPanel>
                                     </Button>
+                                    <Button
+                                        Classes="toolbar-button"
+                                        Command="{Binding OpenSchemaDiagramCommand}"
+                                        ToolTip.Tip="Show diagram">
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <TextBlock Text="&#xF0AA2;" Classes="MaterialIcon" />
+                                            <TextBlock Classes="toolbar-label" Text="Diagram" />
+                                        </StackPanel>
+                                    </Button>
                                 </controls:CompactToolbar>
                                 <TreeView
                                     Grid.Row="1" 
@@ -170,7 +179,7 @@
                                         IsCollapsable="False"
                                         AllowedDropOperations="Fill"
                                         ItemContainerGenerator="{StaticResource DockItemGenerator}"
-                                        ItemsSource="{Binding #ConnectionRoot.((vm:TabConnectionViewModel)DataContext).QueryEditors}">
+                                        ItemsSource="{Binding #ConnectionRoot.((vm:TabConnectionViewModel)DataContext).DocumentTabs}">
                     <dockModel:DocumentDock.DocumentTemplate>
                         <dockModel:DocumentTemplate>
                             <!-- Dock rebuilds document content on every tab switch; TabTemplateSelector keeps one view
