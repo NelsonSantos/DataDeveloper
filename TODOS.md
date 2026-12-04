@@ -7,7 +7,7 @@
 - [ ] Mudar o esquema de cores do editor dinamicamente
 - [ ] Debug de procedures
 - [ ] Edicao de estrutura tabelas
-- [ ] Implementar visualizacao de tabelas tipo fluxograma
+- [x] Implementar visualizacao de tabelas tipo fluxograma
 - [ ] Ferramenta de backup
 - [ ] Ferramenta de transfer de estrutura/dados
 - [ ] MCP client/server

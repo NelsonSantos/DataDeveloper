@@ -41,6 +41,7 @@ DataDeveloper currently supports SQL Server, Oracle, MySQL, PostgreSQL, and SQLi
 - See objects outside the connection's default schema listed with their schema name (for example `sales.orders`)
 - Browse sequences on SQL Server, Oracle, and PostgreSQL, with their DDL and a script to fetch the next value
 - Browse synonyms on SQL Server and Oracle, with the object each one points to and their DDL
+- Visualize tables and their foreign keys in a [table diagram](#table-diagram)
 - Open multiple query editors per connection
 - Execute SQL statements and inspect results in tabbed result views
 - Configure DML transaction mode per connection, using either auto commit or manual commit/rollback
@@ -57,6 +58,24 @@ DataDeveloper currently supports SQL Server, Oracle, MySQL, PostgreSQL, and SQLi
 - Track query execution and previous-result cleanup from the status bar
 - Chat with an AI assistant per connection, using the Claude Code CLI you already have signed in (no API key to configure): ask for queries, explain or fix a statement from the editor's context menu, or send a failed statement and its error straight to the chat. Only the structure of the relevant tables (names, columns, types) is sent, never row data, and the assistant only suggests: nothing is executed on your database until you review and run it yourself. Suggested scripts that can lose data (DROP, TRUNCATE, DELETE or UPDATE without a real WHERE) are flagged and need a second click before they are placed in the editor
 - Run on macOS, Windows, and Linux
+
+## Table diagram
+
+The table diagram draws tables as boxes, with their columns, data types, and primary and foreign key icons, joined by lines for the foreign keys. It is available for all supported databases.
+
+Open it from the Schema Explorer:
+
+- **Diagram** in the toolbar, or **Show diagram** on the context menu of the **Tables** folder, shows the tables of the connection. Above 100 tables the app asks whether to load only the first 100 or all of them.
+- **Show diagram** on the context menu of a table shows that table with the tables it references and the tables that reference it.
+
+Each diagram opens in its own tab and shows its loading progress, which can be cancelled. In the diagram:
+
+- Drag a table to move it, and drag the background to move around.
+- Zoom with the mouse wheel, a trackpad pinch on macOS, the toolbar buttons, or `Cmd` (macOS) / `Ctrl` (Windows and Linux) with `+`, `-`, and `0` to fit the view.
+- The zoom list in the toolbar shows the current level. Pick a value or **Fit**, or type a percentage and press `Enter`.
+- **Refresh** reads the tables and relationships from the database again.
+
+Table positions, zoom, and view position are remembered for each connection and diagram, and restored the next time you open it. **Reset layout** goes back to the automatic layout.
 
 ## SSH tunnel
 
