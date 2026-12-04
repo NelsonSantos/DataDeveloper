@@ -51,6 +51,25 @@ public class ClaudeCodeAiProviderTests : IDisposable
         Assert.Contains("--no-session-persistence", arguments);
     }
 
+    [Theory]
+    [InlineData(null, "--no-session-persistence")]
+    [InlineData(false, "--session-id")]
+    [InlineData(true, "--resume")]
+    public async Task SendMessage_NeverLoadsTheUsersMcpServers(bool? sessionStarted, string sessionFlag)
+    {
+        var runner = new FakeRunner(new CliProcessResult(true, 0, OkAnswer, string.Empty, false));
+        var request = sessionStarted is { } started
+            ? SessionRequest(started, Path.Combine(_folder, "connection"))
+            : new AiChatRequest("hi");
+
+        await CreateProvider(runner).SendMessageAsync(request);
+
+        var arguments = runner.LastRequest!.Arguments;
+        Assert.Contains(sessionFlag, arguments);
+        Assert.Contains("--strict-mcp-config", arguments);
+        Assert.DoesNotContain("--mcp-config", arguments);
+    }
+
     [Fact]
     public async Task SendMessage_PassesModelAndSystemPromptWhenProvided()
     {

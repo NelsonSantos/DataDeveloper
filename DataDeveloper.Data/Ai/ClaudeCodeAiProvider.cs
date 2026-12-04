@@ -36,6 +36,8 @@ public sealed class ClaudeCodeAiProvider : CliAiProviderBase
             "--output-format", "stream-json",
             "--verbose",
             "--tools", "",
+            // --tools covers only the built-in tools: without this the user's own MCP servers are loaded into the chat.
+            "--strict-mcp-config",
             "--disable-slash-commands"
         };
 
