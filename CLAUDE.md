@@ -1,5 +1,11 @@
 # DataDeveloper
 
+## Working agreement
+- Do not implement anything unless the user explicitly asks for it (for example "implement", "do it", "pode fazer").
+- For short, vague or open requests, investigate read-only, report what exists and what would change, propose an approach, and wait for approval.
+- Approving a plan or answering a question does not extend to work outside what was discussed.
+- Before editing files, creating branches, or calling external services, there must be a clear go-ahead for that work.
+
 ## Completion rules
 - The `CompletionWindow` should prioritize only database objects and columns; do not list keywords for now.
 - After `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY`, `SET`, and `alias.`, completion should focus on columns.
