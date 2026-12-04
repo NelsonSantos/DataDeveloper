@@ -67,8 +67,10 @@
   - Closes #106
   - Closes #112
   - Closes #113
+- **#119 docs: require an explicit go-ahead before implementing** (https://github.com/NelsonSantos/DataDeveloper/pull/119)
 
 ## Included Commits
+- 5d5e685 Merge pull request #119 from NelsonSantos/feature/working-agreement
 - eea180e Merge pull request #118 from NelsonSantos/feature/table-diagram-dev
 - 42b6db6 Merge pull request #117 from NelsonSantos/feature/table-diagram/106-docs
 - 28a7919 Merge pull request #116 from NelsonSantos/feature/table-diagram/113-zoom-level
