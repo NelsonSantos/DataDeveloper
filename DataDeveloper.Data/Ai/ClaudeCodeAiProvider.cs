@@ -6,21 +6,51 @@ namespace DataDeveloper.Data.Ai;
 /// Claude Code CLI in print mode (`claude -p`). Tools are disabled so the assistant can only answer in text,
 /// never read files or run commands on the user's machine.
 /// </summary>
-public sealed class ClaudeCodeAiProvider : CliAiProviderBase
+public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
 {
     public ClaudeCodeAiProvider(ICliProcessRunner runner, AiProviderSettings settings)
         : base(runner, settings)
     {
     }
 
-    public override AiProviderType ProviderType => AiProviderType.ClaudeCode;
-    public override string DisplayName => "Claude Code";
+    public const string Name = "Claude Code";
 
-    protected override string CommandName => "claude";
+    /// <summary>
+    /// The CLI's own default model depends on the plan (some default to the most expensive family), so the app picks a
+    /// balanced one instead.
+    /// </summary>
+    public const string DefaultModelId = "sonnet";
+
+    /// <summary>
+    /// The CLI has no command that lists models (and the vendor API needs a key), so these are aliases, which always
+    /// resolve to the newest model of a family and so never go stale.
+    /// </summary>
+    public static AiProviderCapabilities ProviderCapabilities { get; } = new()
+    {
+        CommandName = "claude",
+        Models =
+        [
+            new("opus", "Opus (latest)", IsAlias: true),
+            new("sonnet", "Sonnet (latest)", IsAlias: true),
+            new("haiku", "Haiku (latest)", IsAlias: true)
+        ],
+        DefaultModel = DefaultModelId,
+        SupportsSignIn = true,
+        Sessions = AiSessionSupport.AppAssignedId,
+        ReportsUsage = true,
+        ReportsRateLimits = true,
+        UsagePage = new Uri("https://claude.ai/settings/usage")
+    };
+
+    public override AiProviderType ProviderType => AiProviderType.ClaudeCode;
+    public override string DisplayName => Name;
+    public override AiProviderCapabilities Capabilities => ProviderCapabilities;
 
     protected override IReadOnlyList<string>? LoginArguments => ["auth", "login", "--claudeai"];
 
-    protected override bool SupportsSessions => true;
+    // The restrictions are command line flags of every call, and the CLI refuses to run with a flag it does not know.
+    protected override Task<AiLockdownStatus> VerifyLockdownAsync(string executable, CancellationToken cancellationToken) =>
+        Task.FromResult(AiLockdownStatus.Confirmed);
 
     protected override bool IsMissingSession(AiChatResponse response) =>
         response.ErrorMessage?.Contains("No conversation found", StringComparison.OrdinalIgnoreCase) == true;
@@ -72,8 +102,9 @@ public sealed class ClaudeCodeAiProvider : CliAiProviderBase
     }
 
     /// <summary>Deletes the stored session, which the CLI keeps as <c>projects/&lt;folder&gt;/&lt;id&gt;.jsonl</c> in its config folder.</summary>
-    public override void ForgetSession(Guid sessionId)
+    public override void ForgetSession(AiSession session)
     {
+        var sessionId = session.Id;
         try
         {
             var configFolder = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");

@@ -37,7 +37,7 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         command.CommandText = """
                               select c.id, c.connection_id, c.title, c.model, c.created_at, c.updated_at,
                                      (select count(*) from ai_chat_message m where m.chat_id = c.id),
-                                     c.cli_session_started
+                                     c.cli_session_started, c.provider_session_id
                               from ai_chat c
                               where c.connection_id = $connectionId
                               order by c.updated_at desc, c.created_at desc;
@@ -56,7 +56,8 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
                 ParseTime(reader.GetString(4)),
                 ParseTime(reader.GetString(5)),
                 reader.GetInt32(6),
-                reader.GetInt32(7) != 0));
+                reader.GetInt32(7) != 0,
+                reader.IsDBNull(8) ? null : reader.GetString(8)));
         }
 
         return chats;
@@ -94,13 +95,13 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         command.ExecuteNonQuery();
     }
 
-    public void SetSessionStarted(Guid chatId, bool started)
+    public void SetSessionStarted(Guid chatId, bool started, string? providerSessionId = null)
     {
         EnsureInitialized();
 
         using var connection = OpenConnection();
-        Execute(connection, null, "update ai_chat set cli_session_started = $started where id = $id;",
-            ("$started", started ? 1 : 0), ("$id", chatId.ToString()));
+        Execute(connection, null, "update ai_chat set cli_session_started = $started, provider_session_id = $sessionId where id = $id;",
+            ("$started", started ? 1 : 0), ("$sessionId", (object?)providerSessionId ?? DBNull.Value), ("$id", chatId.ToString()));
     }
 
     public void DeleteChat(Guid chatId)
@@ -209,7 +210,7 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         using var connection = OpenConnection();
         using var transaction = connection.BeginTransaction();
         Execute(connection, transaction, "delete from ai_chat_message where chat_id = $id;", ("$id", chatId.ToString()));
-        Execute(connection, transaction, "update ai_chat set cli_session_started = 0 where id = $id;", ("$id", chatId.ToString()));
+        Execute(connection, transaction, "update ai_chat set cli_session_started = 0, provider_session_id = null where id = $id;", ("$id", chatId.ToString()));
         transaction.Commit();
     }
 
@@ -250,6 +251,8 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         var chatColumns = GetColumns(connection, transaction, "ai_chat");
         if (!chatColumns.Contains("cli_session_started"))
             Execute(connection, transaction, "alter table ai_chat add column cli_session_started integer not null default 0;");
+        if (!chatColumns.Contains("provider_session_id"))
+            Execute(connection, transaction, "alter table ai_chat add column provider_session_id text null;");
 
         // Databases created before conversations existed have messages keyed by connection only.
         var columns = GetColumns(connection, transaction, "ai_chat_message");

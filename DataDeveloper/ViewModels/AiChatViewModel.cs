@@ -39,6 +39,7 @@ public partial class AiChatViewModel : ViewModelBase
     private AiUsage? _sessionUsage;
     private AiUsage? _lastUsage;
     private bool _sessionStarted;
+    private string? _providerSessionId;
     private bool _redescribeSchema;
     private long? _contextWindow;
     private readonly Dictionary<string, AiRateLimit> _rateLimits = new(StringComparer.OrdinalIgnoreCase);
@@ -95,23 +96,11 @@ public partial class AiChatViewModel : ViewModelBase
     /// <summary>The connection's conversations as listed in the picker, most recently active first.</summary>
     public ObservableCollection<AiChatListItem> Chats { get; } = [];
 
-    /// <summary>
-    /// Models offered in the picker. The CLI has no command that lists models (and the vendor API needs a key), so this
-    /// is a short list of aliases, which always resolve to the newest model of a family and so never go stale. Any other
-    /// model or pinned version can be typed through "Other model...".
-    /// </summary>
-    /// <summary>
-    /// The model a chat starts with when neither the chat nor Preferences chose one. The CLI's own default depends on the
-    /// plan (some default to the most expensive family), so the app picks a balanced one instead.
-    /// </summary>
-    public const string DefaultModel = "sonnet";
+    /// <summary>The model a chat starts with when neither the chat nor Preferences chose one.</summary>
+    public const string DefaultModel = ClaudeCodeAiProvider.DefaultModelId;
 
-    public static IReadOnlyList<AiModelOption> ModelOptions { get; } =
-    [
-        new("opus", "Opus (latest)", IsAlias: true),
-        new("sonnet", "Sonnet (latest)", IsAlias: true),
-        new("haiku", "Haiku (latest)", IsAlias: true)
-    ];
+    /// <summary>Models offered in the picker; any other model or pinned version can be typed through "Other model...".</summary>
+    public static IReadOnlyList<AiModelOption> ModelOptions => ClaudeCodeAiProvider.ProviderCapabilities.Models;
 
     /// <summary>Text of the model button: the friendly name when the model is known, otherwise the id typed by the user.</summary>
     public string ModelLabel => string.IsNullOrWhiteSpace(Model)
@@ -323,6 +312,7 @@ public partial class AiChatViewModel : ViewModelBase
         _isApplyingChat = true;
         _chatId = chat?.Id;
         _sessionStarted = chat?.SessionStarted ?? false;
+        _providerSessionId = chat?.ProviderSessionId;
         ChatTitle = chat?.Title ?? AiChatTitles.Default;
         Model = !string.IsNullOrWhiteSpace(chat?.Model) ? chat.Model
             : !string.IsNullOrWhiteSpace(_settingsRepository.Load(ProviderType).Model) ? _settingsRepository.Load(ProviderType).Model!
@@ -391,8 +381,9 @@ public partial class AiChatViewModel : ViewModelBase
         if (IsBusy && item.Id == _chatId)
             return;
 
+        var stored = _historyRepository.ListChats(_connection.Id).FirstOrDefault(chat => chat.Id == item.Id);
         _historyRepository.DeleteChat(item.Id);
-        ForgetCliSession(item.Id);
+        ForgetCliSession(item.Id, stored?.SessionStarted ?? false, stored?.ProviderSessionId);
         if (item.Id == _chatId)
             LoadChat(_historyRepository.ListChats(_connection.Id).FirstOrDefault());
 
@@ -405,8 +396,9 @@ public partial class AiChatViewModel : ViewModelBase
         {
             // The CLI session remembers the messages that are being cleared, so it has to go too.
             _historyRepository.Clear(chatId);
-            ForgetCliSession(chatId);
+            ForgetCliSession(chatId, _sessionStarted, _providerSessionId);
             _sessionStarted = false;
+            _providerSessionId = null;
         }
 
         _history.Clear();
@@ -525,10 +517,13 @@ public partial class AiChatViewModel : ViewModelBase
 
             if (response.Success)
             {
-                if (session is not null && !_sessionStarted)
+                // The id changes when the provider had to start the session over.
+                var providerSessionId = response.SessionId ?? _providerSessionId;
+                if (session is not null && (!_sessionStarted || providerSessionId != _providerSessionId))
                 {
                     _sessionStarted = true;
-                    _historyRepository.SetSessionStarted(session.Id, true);
+                    _providerSessionId = providerSessionId;
+                    _historyRepository.SetSessionStarted(session.Id, true, providerSessionId);
                 }
 
                 AddMessage(new AiChatMessage(AiChatRole.Assistant, response.Content, DateTime.UtcNow), persist: true);
@@ -568,18 +563,19 @@ public partial class AiChatViewModel : ViewModelBase
         }
     }
 
-    // The CLI keeps the conversation under the chat's id, in a folder of its own for the connection.
+    // The provider keeps the conversation, in a folder of its own for the connection.
     private AiSession? CreateSession()
     {
         var folder = _providerFactory.GetSessionFolder(_connection.Id);
-        return folder is null || _chatId is not { } chatId ? null : new AiSession(chatId, _sessionStarted, folder);
+        return folder is null || _chatId is not { } chatId ? null : new AiSession(chatId, _sessionStarted, folder, _providerSessionId);
     }
 
-    private void ForgetCliSession(Guid chatId)
+    private void ForgetCliSession(Guid chatId, bool started, string? providerSessionId)
     {
         try
         {
-            _providerFactory.Create(_settingsRepository.Load(ProviderType)).ForgetSession(chatId);
+            _providerFactory.Create(_settingsRepository.Load(ProviderType))
+                .ForgetSession(new AiSession(chatId, started, _providerFactory.GetSessionFolder(_connection.Id), providerSessionId));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -690,6 +686,3 @@ public partial class AiChatViewModel : ViewModelBase
         AiChatMessageViewModel Question,
         AiChatMessageViewModel Error);
 }
-
-/// <summary>A model the picker offers: the id sent to the CLI and the name shown to the user.</summary>
-public sealed record AiModelOption(string Id, string Label, bool IsAlias = false);

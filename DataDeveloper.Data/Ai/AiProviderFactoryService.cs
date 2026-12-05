@@ -1,6 +1,6 @@
 namespace DataDeveloper.Data.Ai;
 
-public sealed record AiProviderInfo(AiProviderType ProviderType, string DisplayName);
+public sealed record AiProviderInfo(AiProviderType ProviderType, string DisplayName, AiProviderCapabilities Capabilities);
 
 public class AiProviderFactoryService
 {
@@ -20,10 +20,10 @@ public class AiProviderFactoryService
 
     public IReadOnlyList<AiProviderInfo> SupportedProviders { get; } =
     [
-        new(AiProviderType.ClaudeCode, "Claude Code")
+        new(AiProviderType.ClaudeCode, ClaudeCodeAiProvider.Name, ClaudeCodeAiProvider.ProviderCapabilities)
     ];
 
-    public IAiProvider Create(AiProviderSettings settings)
+    public virtual IAiProvider Create(AiProviderSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
 

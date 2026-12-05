@@ -76,7 +76,7 @@ public partial class PreferencesViewModel : ViewModelBase
 
     private string LocateExecutable()
     {
-        var path = CliExecutableLocator.Locate("claude");
+        var path = CliExecutableLocator.Locate(ClaudeCodeAiProvider.ProviderCapabilities.CommandName);
         return path ?? "not found";
     }
 
