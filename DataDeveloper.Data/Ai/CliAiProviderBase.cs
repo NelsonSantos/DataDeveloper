@@ -1,9 +1,9 @@
 namespace DataDeveloper.Data.Ai;
 
 /// <summary>
-/// Talks to an AI vendor's official command line tool in its non-interactive mode. Subclasses only decide the
-/// arguments and how to read the output; process handling, timeout and error mapping live here so a CLI that
-/// changes its flags or output fails visibly instead of hanging or crashing the app.
+/// What every provider built on a vendor's official command line tool shares: locating it, availability, sign-in,
+/// the rule that nothing is sent while its restrictions are unconfirmed, and the life of a session. How a message is
+/// exchanged is left to subclasses (see <see cref="OneShotCliAiProviderBase"/> for one process per message).
 /// </summary>
 public abstract class CliAiProviderBase : IAiProvider
 {
@@ -22,13 +22,21 @@ public abstract class CliAiProviderBase : IAiProvider
 
     public abstract AiProviderType ProviderType { get; }
     public abstract string DisplayName { get; }
+    public abstract AiProviderCapabilities Capabilities { get; }
 
-    protected abstract string CommandName { get; }
-    protected abstract IReadOnlyList<string> BuildArguments(AiChatRequest request, AiSessionMode mode);
-    protected abstract AiChatResponse ParseOutput(string standardOutput);
+    /// <summary>
+    /// Confirms that the installed CLI will run with the agent's own tools blocked. Every provider has to answer this;
+    /// an unconfirmed answer, or a failure while finding out, makes the provider unavailable.
+    /// </summary>
+    protected abstract Task<AiLockdownStatus> VerifyLockdownAsync(string executable, CancellationToken cancellationToken);
 
-    /// <summary>True when the CLI can keep a conversation between calls (resume a session by id).</summary>
-    protected virtual bool SupportsSessions => false;
+    /// <summary>Sends one message in the given session mode and reads the answer.</summary>
+    protected abstract Task<AiChatResponse> ExchangeAsync(
+        string executable,
+        AiChatRequest request,
+        AiSessionMode mode,
+        TimeSpan timeout,
+        CancellationToken cancellationToken);
 
     /// <summary>True when the failure means the CLI has no session with the id that was asked to resume.</summary>
     protected virtual bool IsMissingSession(AiChatResponse response) => false;
@@ -36,7 +44,7 @@ public abstract class CliAiProviderBase : IAiProvider
     /// <summary>True when the failure means a session with the id to create already exists.</summary>
     protected virtual bool IsSessionInUse(AiChatResponse response) => false;
 
-    public virtual void ForgetSession(Guid sessionId)
+    public virtual void ForgetSession(AiSession session)
     {
     }
 
@@ -45,22 +53,9 @@ public abstract class CliAiProviderBase : IAiProvider
     /// <summary>Arguments of the CLI's own sign-in command, or null when it has none.</summary>
     protected virtual IReadOnlyList<string>? LoginArguments => null;
 
-    public bool SupportsSignIn => LoginArguments is not null;
-
-    /// <summary>
-    /// The prompt goes through stdin so its size and content never reach the command line. A resumed session already
-    /// holds the conversation, so only the new message is sent; otherwise the earlier turns go with it.
-    /// </summary>
-    protected virtual string? BuildStandardInput(AiChatRequest request, AiSessionMode mode) => mode switch
-    {
-        AiSessionMode.Resume => request.Prompt,
-        AiSessionMode.Create => AiTranscriptFormatter.Format(request with { Prompt = request.FreshPrompt ?? request.Prompt }),
-        _ => AiTranscriptFormatter.Format(request)
-    };
-
     public async Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default)
     {
-        var executable = CliExecutableLocator.Locate(CommandName, Settings.ExecutablePath);
+        var executable = Locate();
         if (executable is null)
             return new AiProviderAvailability(false, null, null, NotFoundMessage());
 
@@ -73,7 +68,11 @@ public abstract class CliAiProviderBase : IAiProvider
 
         var version = result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .FirstOrDefault();
-        return new AiProviderAvailability(true, executable, version, null);
+
+        var lockdown = await CheckLockdownAsync(executable, cancellationToken);
+        return lockdown.IsConfirmed
+            ? new AiProviderAvailability(true, executable, version, null)
+            : new AiProviderAvailability(false, executable, version, UnconfirmedMessage(lockdown));
     }
 
     public async Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default)
@@ -82,7 +81,7 @@ public abstract class CliAiProviderBase : IAiProvider
         if (loginArguments is null)
             return AiChatResponse.Fail($"{DisplayName} must be signed in from its own command line tool.");
 
-        var executable = CliExecutableLocator.Locate(CommandName, Settings.ExecutablePath);
+        var executable = Locate();
         if (executable is null)
             return AiChatResponse.Fail(NotFoundMessage());
 
@@ -105,62 +104,63 @@ public abstract class CliAiProviderBase : IAiProvider
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var executable = CliExecutableLocator.Locate(CommandName, Settings.ExecutablePath);
+        var executable = Locate();
         if (executable is null)
             return AiChatResponse.Fail(NotFoundMessage());
 
         var timeout = TimeSpan.FromSeconds(AiProviderSettings.NormalizeTimeout(Settings.TimeoutSeconds));
 
-        if (request.Session is not { } session || !SupportsSessions)
-            return await RunChatAsync(executable, request, AiSessionMode.None, timeout, cancellationToken);
+        if (request.Tools is not null && !Capabilities.SupportsAppTools)
+            return AiChatResponse.Fail($"{DisplayName} cannot use the app's tools.");
 
-        if (session.Started)
+        var lockdown = await CheckLockdownAsync(executable, cancellationToken);
+        if (!lockdown.IsConfirmed)
+            return AiChatResponse.Fail(UnconfirmedMessage(lockdown));
+
+        if (request.Session is not { } session || Capabilities.Sessions == AiSessionSupport.None)
+            return await ExchangeAsync(executable, request, AiSessionMode.None, timeout, cancellationToken);
+
+        // A session the provider names can only be resumed once that name is known.
+        var canResume = session.Started &&
+                        (Capabilities.Sessions != AiSessionSupport.ProviderAssignedId || !string.IsNullOrWhiteSpace(session.ProviderSessionId));
+        if (canResume)
         {
-            var resumed = await RunChatAsync(executable, request, AiSessionMode.Resume, timeout, cancellationToken);
+            var resumed = await ExchangeAsync(executable, request, AiSessionMode.Resume, timeout, cancellationToken);
             if (resumed.Success || !IsMissingSession(resumed))
                 return resumed;
 
             // The CLI lost the session (cleaned up, moved): start a new one that is told the whole conversation again.
         }
 
-        var created = await RunChatAsync(executable, request, AiSessionMode.Create, timeout, cancellationToken);
+        var created = await ExchangeAsync(executable, request, AiSessionMode.Create, timeout, cancellationToken);
         if (!created.Success && IsSessionInUse(created))
         {
             // Our records said there was no session but the CLI has one (an earlier call died half way): replace it.
-            ForgetSession(session.Id);
-            created = await RunChatAsync(executable, request, AiSessionMode.Create, timeout, cancellationToken);
+            ForgetSession(session);
+            created = await ExchangeAsync(executable, request, AiSessionMode.Create, timeout, cancellationToken);
         }
 
         return created;
     }
 
-    private async Task<AiChatResponse> RunChatAsync(
-        string executable,
-        AiChatRequest request,
-        AiSessionMode mode,
-        TimeSpan timeout,
-        CancellationToken cancellationToken)
+    private string? Locate() => CliExecutableLocator.Locate(Capabilities.CommandName, Settings.ExecutablePath);
+
+    private async Task<AiLockdownStatus> CheckLockdownAsync(string executable, CancellationToken cancellationToken)
     {
-        var workingDirectory = mode == AiSessionMode.None ? null : request.Session?.WorkingDirectory;
-        var result = await RunAsync(executable, BuildArguments(request, mode), BuildStandardInput(request, mode), timeout, cancellationToken, workingDirectory);
-
-        if (!result.Started)
-            return AiChatResponse.Fail(result.StartError ?? $"{DisplayName} could not be started.");
-
-        if (result.TimedOut)
-            return AiChatResponse.Fail($"{DisplayName} did not answer within {timeout.TotalSeconds:0} seconds.");
-
-        if (result.ExitCode != 0)
+        try
         {
-            // Prefer the CLI's own structured error (e.g. "Failed to authenticate"); otherwise show stderr/exit code.
-            var parsedError = string.IsNullOrWhiteSpace(result.StandardOutput) ? null : ParseOutput(result.StandardOutput);
-            return parsedError is { Success: false } ? parsedError : AiChatResponse.Fail(DescribeFailure(result, timeout));
+            return await VerifyLockdownAsync(executable, cancellationToken);
         }
-
-        return ParseOutput(result.StandardOutput);
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return AiLockdownStatus.Unconfirmed(exception.Message);
+        }
     }
 
-    private Task<CliProcessResult> RunAsync(
+    private string UnconfirmedMessage(AiLockdownStatus lockdown) =>
+        $"{DisplayName} is not being used because its restrictions could not be confirmed: {lockdown.Reason}";
+
+    protected Task<CliProcessResult> RunAsync(
         string executable,
         IReadOnlyList<string> arguments,
         string? standardInput,
@@ -197,7 +197,7 @@ public abstract class CliAiProviderBase : IAiProvider
     private string NotFoundMessage() =>
         $"{DisplayName} was not found. Install it, or set its executable path in Preferences.";
 
-    private string DescribeFailure(CliProcessResult result, TimeSpan timeout)
+    protected string DescribeFailure(CliProcessResult result, TimeSpan timeout)
     {
         if (result.TimedOut)
             return $"{DisplayName} did not answer within {timeout.TotalSeconds:0} seconds.";

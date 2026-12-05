@@ -204,7 +204,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
 
         var response = await provider.SignInAsync();
 
-        Assert.True(provider.SupportsSignIn);
+        Assert.True(provider.Capabilities.SupportsSignIn);
         Assert.True(response.Success);
         Assert.Equal(["auth", "login", "--claudeai"], runner.LastRequest!.Arguments);
         Assert.Equal(TimeSpan.FromMinutes(5), runner.LastRequest.Timeout);

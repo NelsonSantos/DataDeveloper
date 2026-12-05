@@ -1,18 +1,23 @@
 namespace DataDeveloper.Data.Ai;
 
+/// <summary>
+/// An AI assistant the chat can talk to. How it is reached (a process per message, a long running server, a protocol
+/// such as ACP) is the implementation's business. Every implementation must fail closed: while it cannot confirm that
+/// the agent's own tools are blocked, it reports itself unavailable and sends nothing to the model.
+/// </summary>
 public interface IAiProvider
 {
     AiProviderType ProviderType { get; }
     string DisplayName { get; }
+    AiProviderCapabilities Capabilities { get; }
 
-    bool SupportsSignIn { get; }
-
+    /// <summary>Whether the provider is installed and its restrictions are confirmed; the detail says why not.</summary>
     Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default);
 
     Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default);
 
-    /// <summary>Removes what the CLI stored for a conversation (its session); no-op when there is none.</summary>
-    void ForgetSession(Guid sessionId)
+    /// <summary>Removes what the provider stored for a conversation; no-op when there is none.</summary>
+    void ForgetSession(AiSession session)
     {
     }
 

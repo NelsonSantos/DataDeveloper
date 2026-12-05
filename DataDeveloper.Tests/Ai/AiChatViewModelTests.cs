@@ -153,6 +153,58 @@ public class AiChatViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task Session_TheIdChosenByTheProviderIsStoredSentBackAndForgotten()
+    {
+        var provider = new NamingProvider("thread-1", "thread-1", "thread-2");
+        var viewModel = new AiChatViewModel(_connection, new SingleProviderFactory(provider, SessionsRoot),
+            new FixedSettings(new AiProviderSettings()), _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+
+        await viewModel.AskAsync("first");
+        Assert.Equal("thread-1", _history.ListChats(_connection.Id).Single().ProviderSessionId);
+
+        await viewModel.AskAsync("second");
+        Assert.Equal("thread-1", provider.Requests[1].Session!.ProviderSessionId);
+
+        // The provider started the session over, under another name.
+        await viewModel.AskAsync("third");
+        Assert.Equal("thread-2", _history.ListChats(_connection.Id).Single().ProviderSessionId);
+
+        viewModel.ClearCommand.Execute().Subscribe();
+
+        Assert.Equal("thread-2", Assert.Single(provider.Forgotten).ProviderSessionId);
+        Assert.Null(_history.ListChats(_connection.Id).Single().ProviderSessionId);
+    }
+
+    private sealed class SingleProviderFactory(IAiProvider provider, string sessionsRoot)
+        : AiProviderFactoryService(new CliProcessRunner(), sessionsRoot)
+    {
+        public override IAiProvider Create(AiProviderSettings settings) => provider;
+    }
+
+    private sealed class NamingProvider(params string[] sessionIds) : IAiProvider
+    {
+        public List<AiChatRequest> Requests { get; } = [];
+        public List<AiSession> Forgotten { get; } = [];
+
+        public AiProviderType ProviderType => AiProviderType.ClaudeCode;
+        public string DisplayName => "Naming";
+        public AiProviderCapabilities Capabilities { get; } = new() { CommandName = "naming", Sessions = AiSessionSupport.ProviderAssignedId };
+
+        public Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(new AiChatResponse(true, "ok", SessionId: sessionIds[Requests.Count - 1]));
+        }
+
+        public void ForgetSession(AiSession session) => Forgotten.Add(session);
+    }
+
+    [Fact]
     public async Task Session_ClearingTheChatStartsANewOne()
     {
         _runner.Answer(PlainAnswer);

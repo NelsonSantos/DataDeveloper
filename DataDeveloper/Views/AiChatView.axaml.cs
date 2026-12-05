@@ -1,3 +1,4 @@
+using DataDeveloper.Data.Ai;
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
@@ -209,7 +210,7 @@ public partial class AiChatView : UserControl
     private async void OnOpenUsageClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is { } topLevel)
-            await topLevel.Launcher.LaunchUriAsync(new Uri("https://claude.ai/settings/usage"));
+            await topLevel.Launcher.LaunchUriAsync(ClaudeCodeAiProvider.ProviderCapabilities.UsagePage!);
     }
 
     private void OnChatListOpened(object? sender, EventArgs e)
