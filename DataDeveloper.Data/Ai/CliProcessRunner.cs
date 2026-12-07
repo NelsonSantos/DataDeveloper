@@ -39,9 +39,10 @@ public sealed class CliProcessRunner : ICliProcessRunner
         }
 
         using var timeoutSource = new CancellationTokenSource(request.Timeout);
-        using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
+        using var stopSource = new CancellationTokenSource();
+        using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token, stopSource.Token);
 
-        var outputTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var outputTask = ReadOutputAsync(process.StandardOutput, request.ContinueAfterLine, stopSource);
         var errorTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
         try
@@ -58,10 +59,53 @@ public sealed class CliProcessRunner : ICliProcessRunner
             if (cancellationToken.IsCancellationRequested)
                 throw;
 
-            return new CliProcessResult(true, -1, await outputTask, await errorTask, true);
+            var stopped = stopSource.IsCancellationRequested;
+            return new CliProcessResult(true, -1, await outputTask, await errorTask, !stopped, Stopped: stopped);
         }
 
-        return new CliProcessResult(true, process.ExitCode, await outputTask, await errorTask, false);
+        var output = await outputTask;
+        // The output may have been read to its end after the process exited, so the last lines can still ask to stop.
+        return stopSource.IsCancellationRequested
+            ? new CliProcessResult(true, -1, output, await errorTask, false, Stopped: true)
+            : new CliProcessResult(true, process.ExitCode, output, await errorTask, false);
+    }
+
+    /// <summary>Reads standard output to its end, keeping it as it came, and shows each complete line to the observer.</summary>
+    private static async Task<string> ReadOutputAsync(StreamReader reader, Func<string, bool>? continueAfterLine, CancellationTokenSource stop)
+    {
+        if (continueAfterLine is null)
+            return await reader.ReadToEndAsync(CancellationToken.None);
+
+        var output = new StringBuilder();
+        var line = new StringBuilder();
+        var buffer = new char[8192];
+        int read;
+        while ((read = await reader.ReadAsync(buffer, CancellationToken.None)) > 0)
+        {
+            output.Append(buffer, 0, read);
+            for (var index = 0; index < read; index++)
+            {
+                if (buffer[index] != '\n')
+                {
+                    line.Append(buffer[index]);
+                    continue;
+                }
+
+                Observe(line.ToString().TrimEnd('\r'));
+                line.Clear();
+            }
+        }
+
+        if (line.Length > 0)
+            Observe(line.ToString().TrimEnd('\r'));
+
+        return output.ToString();
+
+        void Observe(string text)
+        {
+            if (!stop.IsCancellationRequested && !continueAfterLine(text))
+                stop.Cancel();
+        }
     }
 
     private static async Task WriteStandardInputAsync(Process process, string? standardInput)

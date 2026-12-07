@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DataDeveloper.Core;
 using DataDeveloper.Data.Ai;
+using DataDeveloper.Data.Ai.Mcp;
 using DataDeveloper.Data.Interfaces;
 using DataDeveloper.Data.Models;
 using DataDeveloper.Data.Services;
@@ -31,6 +32,8 @@ public partial class AiChatViewModel : ViewModelBase
     private readonly IAiSettingsRepository _settingsRepository;
     private readonly IAiChatHistoryRepository _historyRepository;
     private readonly AiSqlContextBuilder _contextBuilder;
+    private readonly AiToolServer? _toolServer;
+    private readonly AiMetadataTools? _metadataTools;
     private readonly List<AiChatMessage> _history = [];
     private Guid? _chatId;
     private bool _isApplyingChat;
@@ -50,13 +53,17 @@ public partial class AiChatViewModel : ViewModelBase
         AiProviderFactoryService providerFactory,
         IAiSettingsRepository settingsRepository,
         IAiChatHistoryRepository historyRepository,
-        AiSqlContextBuilder contextBuilder)
+        AiSqlContextBuilder contextBuilder,
+        AiToolServer? toolServer = null,
+        AiMetadataTools? metadataTools = null)
     {
         _connection = connection;
         _providerFactory = providerFactory;
         _settingsRepository = settingsRepository;
         _historyRepository = historyRepository;
         _contextBuilder = contextBuilder;
+        _toolServer = toolServer;
+        _metadataTools = metadataTools;
 
         // The panel opens the connection's most recently active conversation; a new one is created on first use.
         LoadChat(historyRepository.ListChats(connection.Id).FirstOrDefault());
@@ -173,6 +180,7 @@ public partial class AiChatViewModel : ViewModelBase
     public void InvalidateSchema()
     {
         _contextBuilder.Invalidate();
+        _metadataTools?.Invalidate();
         _allObjects = [];
 
         // Structures the conversation already holds may be out of date now, so the next message describes them again.
@@ -488,20 +496,26 @@ public partial class AiChatViewModel : ViewModelBase
 
             var provider = _providerFactory.Create(settings);
 
+            // The model reads the structures it needs through the app's tools; without them they go with the message.
+            using var tools = OpenTools(provider);
+            var withTools = tools is not null;
+
             // Tables mentioned or attached in recent turns stay relevant, so their structure keeps being offered.
             var recentText = string.Join("\n", previous.TakeLast(RelevantHistoryMessages).Select(m => m.ModelContent ?? m.Content));
             var relevantText = text + "\n" + string.Join("\n", files.Select(f => f.Content)) + "\n" + recentText;
 
             // The system prompt is the same on every call (the CLI caches it); the structure of the relevant objects
             // goes with the message instead, and only what the conversation doesn't have yet.
-            var systemPrompt = await _contextBuilder.BuildStableSystemPromptAsync(cancellationToken);
-            var newStructure = await _contextBuilder.BuildStructureContextAsync(relevantText, objects, knownStructure, cancellationToken);
+            // With the tools only the objects attached on purpose are described up front.
+            var structureText = withTools ? string.Empty : relevantText;
+            var systemPrompt = await _contextBuilder.BuildStableSystemPromptAsync(withTools, cancellationToken);
+            var newStructure = await _contextBuilder.BuildStructureContextAsync(structureText, objects, knownStructure, cancellationToken);
             var prompt = AiPromptComposer.Compose(text, files, newStructure);
 
             // A call that starts from nothing (a new session, a lost one, or no session at all) needs every structure.
             var freshPrompt = knownStructure.Count == 0
                 ? prompt
-                : AiPromptComposer.Compose(text, files, await _contextBuilder.BuildStructureContextAsync(relevantText, objects, null, cancellationToken));
+                : AiPromptComposer.Compose(text, files, await _contextBuilder.BuildStructureContextAsync(structureText, objects, null, cancellationToken));
 
             // Keep what the model saw, so later turns and a rebuilt session still have the attachments and structures.
             var modelContent = files.Count > 0 || newStructure.Length > 0 ? prompt : null;
@@ -511,7 +525,7 @@ public partial class AiChatViewModel : ViewModelBase
             NameChatAfterFirstQuestion(text);
 
             var session = CreateSession();
-            var request = new AiChatRequest(session is null ? freshPrompt : prompt, systemPrompt, previous, session, freshPrompt);
+            var request = new AiChatRequest(session is null ? freshPrompt : prompt, systemPrompt, previous, session, freshPrompt, tools?.Access);
             var response = await provider.SendMessageAsync(request, cancellationToken);
             RecordUsage(response);
 
@@ -560,6 +574,25 @@ public partial class AiChatViewModel : ViewModelBase
             IsBusy = false;
             _cancellation.Dispose();
             _cancellation = null;
+        }
+    }
+
+    /// <summary>
+    /// A new address and token for this one message, revoked when it is answered; null when the provider or the app can't
+    /// offer the tools, and the structures then go in the message as before.
+    /// </summary>
+    private AiToolEndpoint? OpenTools(IAiProvider provider)
+    {
+        if (_toolServer is null || _metadataTools is null || !provider.Capabilities.SupportsAppTools)
+            return null;
+
+        try
+        {
+            return _toolServer.Open(_metadataTools.Tools);
+        }
+        catch (Exception exception) when (exception is System.Net.Sockets.SocketException or ObjectDisposedException or IOException)
+        {
+            return null;
         }
     }
 

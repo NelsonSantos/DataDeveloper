@@ -12,8 +12,24 @@ public abstract class OneShotCliAiProviderBase : CliAiProviderBase
     {
     }
 
-    protected abstract IReadOnlyList<string> BuildArguments(AiChatRequest request, AiSessionMode mode);
-    protected abstract AiChatResponse ParseOutput(string standardOutput);
+    /// <param name="toolConfigFile">
+    /// The file written from <see cref="BuildToolConfiguration"/> for this call, or null when the call has no app tools.
+    /// </param>
+    protected abstract IReadOnlyList<string> BuildArguments(AiChatRequest request, AiSessionMode mode, string? toolConfigFile);
+
+    protected abstract AiChatResponse ParseOutput(AiChatRequest request, string standardOutput);
+
+    /// <summary>
+    /// The contents of the file that tells the CLI where the app's tools are, or null when it needs none. The file holds
+    /// the endpoint's token, so it is readable only by the user and removed as soon as the call ends.
+    /// </summary>
+    protected virtual string? BuildToolConfiguration(AiToolAccess tools) => null;
+
+    /// <summary>
+    /// Watches the output while the CLI runs; returning false for a line stops it at once, before the model goes on.
+    /// The output read so far is then passed to <see cref="ParseOutput"/>, which must report why.
+    /// </summary>
+    protected virtual Func<string, bool>? CreateOutputWatcher(AiChatRequest request) => null;
 
     /// <summary>
     /// The prompt goes through stdin so its size and content never reach the command line. A resumed session already
@@ -34,7 +50,19 @@ public abstract class OneShotCliAiProviderBase : CliAiProviderBase
         CancellationToken cancellationToken)
     {
         var workingDirectory = mode == AiSessionMode.None ? null : request.Session?.WorkingDirectory;
-        var result = await RunAsync(executable, BuildArguments(request, mode), BuildStandardInput(request, mode), timeout, cancellationToken, workingDirectory);
+
+        using var toolConfig = request.Tools is { } tools && BuildToolConfiguration(tools) is { } configuration
+            ? PrivateTemporaryFile.Create(configuration)
+            : null;
+
+        var result = await RunAsync(
+            executable,
+            BuildArguments(request, mode, toolConfig?.Path),
+            BuildStandardInput(request, mode),
+            timeout,
+            cancellationToken,
+            workingDirectory,
+            CreateOutputWatcher(request));
 
         if (!result.Started)
             return AiChatResponse.Fail(result.StartError ?? $"{DisplayName} could not be started.");
@@ -42,13 +70,19 @@ public abstract class OneShotCliAiProviderBase : CliAiProviderBase
         if (result.TimedOut)
             return AiChatResponse.Fail($"{DisplayName} did not answer within {timeout.TotalSeconds:0} seconds.");
 
+        if (result.Stopped)
+        {
+            var reason = ParseOutput(request, result.StandardOutput);
+            return reason is { Success: false } ? reason : AiChatResponse.Fail($"{DisplayName} was stopped before it answered.");
+        }
+
         if (result.ExitCode != 0)
         {
             // Prefer the CLI's own structured error (e.g. "Failed to authenticate"); otherwise show stderr/exit code.
-            var parsedError = string.IsNullOrWhiteSpace(result.StandardOutput) ? null : ParseOutput(result.StandardOutput);
+            var parsedError = string.IsNullOrWhiteSpace(result.StandardOutput) ? null : ParseOutput(request, result.StandardOutput);
             return parsedError is { Success: false } ? parsedError : AiChatResponse.Fail(DescribeFailure(result, timeout));
         }
 
-        return ParseOutput(result.StandardOutput);
+        return ParseOutput(request, result.StandardOutput);
     }
 }
