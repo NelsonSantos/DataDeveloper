@@ -37,7 +37,7 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         command.CommandText = """
                               select c.id, c.connection_id, c.title, c.model, c.created_at, c.updated_at,
                                      (select count(*) from ai_chat_message m where m.chat_id = c.id),
-                                     c.cli_session_started, c.provider_session_id
+                                     c.cli_session_started, c.provider_session_id, c.provider_type
                               from ai_chat c
                               where c.connection_id = $connectionId
                               order by c.updated_at desc, c.created_at desc;
@@ -57,18 +57,23 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
                 ParseTime(reader.GetString(5)),
                 reader.GetInt32(6),
                 reader.GetInt32(7) != 0,
-                reader.IsDBNull(8) ? null : reader.GetString(8)));
+                reader.IsDBNull(8) ? null : reader.GetString(8),
+                (AiProviderType)reader.GetInt32(9)));
         }
 
         return chats;
     }
 
-    public AiChatInfo CreateChat(Guid connectionId, string title = AiChatTitles.Default, string? model = null)
+    public AiChatInfo CreateChat(
+        Guid connectionId,
+        string title = AiChatTitles.Default,
+        string? model = null,
+        AiProviderType providerType = AiProviderType.ClaudeCode)
     {
         EnsureInitialized();
 
         using var connection = OpenConnection();
-        return InsertChat(connection, connectionId, title, model, DateTime.UtcNow);
+        return InsertChat(connection, connectionId, title, model, providerType, DateTime.UtcNow);
     }
 
     public void RenameChat(Guid chatId, string title)
@@ -93,6 +98,21 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         command.Parameters.AddWithValue("$model", string.IsNullOrWhiteSpace(model) ? DBNull.Value : model.Trim());
         command.Parameters.AddWithValue("$id", chatId.ToString());
         command.ExecuteNonQuery();
+    }
+
+    public void SetChatProvider(Guid chatId, AiProviderType providerType, string? model)
+    {
+        EnsureInitialized();
+
+        using var connection = OpenConnection();
+        Execute(connection, null, """
+                                  update ai_chat
+                                  set provider_type = $providerType, model = $model, cli_session_started = 0, provider_session_id = null
+                                  where id = $id;
+                                  """,
+            ("$providerType", (int)providerType),
+            ("$model", string.IsNullOrWhiteSpace(model) ? DBNull.Value : model.Trim()),
+            ("$id", chatId.ToString()));
     }
 
     public void SetSessionStarted(Guid chatId, bool started, string? providerSessionId = null)
@@ -253,6 +273,9 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
             Execute(connection, transaction, "alter table ai_chat add column cli_session_started integer not null default 0;");
         if (!chatColumns.Contains("provider_session_id"))
             Execute(connection, transaction, "alter table ai_chat add column provider_session_id text null;");
+        // Chats from before there was a choice were all Claude chats.
+        if (!chatColumns.Contains("provider_type"))
+            Execute(connection, transaction, $"alter table ai_chat add column provider_type integer not null default {(int)AiProviderType.ClaudeCode};");
 
         // Databases created before conversations existed have messages keyed by connection only.
         var columns = GetColumns(connection, transaction, "ai_chat_message");
@@ -300,7 +323,8 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         }
     }
 
-    private static AiChatInfo InsertChat(SqliteConnection connection, Guid connectionId, string title, string? model, DateTime nowUtc)
+    private static AiChatInfo InsertChat(
+        SqliteConnection connection, Guid connectionId, string title, string? model, AiProviderType providerType, DateTime nowUtc)
     {
         var id = Guid.NewGuid();
         var normalizedModel = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -308,13 +332,14 @@ public class SqliteAiChatHistoryRepository : IAiChatHistoryRepository
         var stamp = nowUtc.ToString("O", CultureInfo.InvariantCulture);
 
         Execute(connection, null, """
-                                  insert into ai_chat (id, connection_id, title, model, created_at, updated_at)
-                                  values ($id, $connectionId, $title, $model, $createdAt, $updatedAt);
+                                  insert into ai_chat (id, connection_id, title, model, created_at, updated_at, provider_type)
+                                  values ($id, $connectionId, $title, $model, $createdAt, $updatedAt, $providerType);
                                   """,
             ("$id", id.ToString()), ("$connectionId", connectionId.ToString()), ("$title", normalizedTitle),
-            ("$model", (object?)normalizedModel ?? DBNull.Value), ("$createdAt", stamp), ("$updatedAt", stamp));
+            ("$model", (object?)normalizedModel ?? DBNull.Value), ("$createdAt", stamp), ("$updatedAt", stamp),
+            ("$providerType", (int)providerType));
 
-        return new AiChatInfo(id, connectionId, normalizedTitle, normalizedModel, nowUtc, nowUtc, 0);
+        return new AiChatInfo(id, connectionId, normalizedTitle, normalizedModel, nowUtc, nowUtc, 0, ProviderType: providerType);
     }
 
     private static string NormalizeTitle(string? title) =>

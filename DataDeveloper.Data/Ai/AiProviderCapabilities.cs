@@ -27,6 +27,9 @@ public sealed record AiProviderCapabilities
     /// <summary>The model a chat starts with when nothing else chose one; null leaves it to the provider.</summary>
     public string? DefaultModel { get; init; }
 
+    /// <summary>A full model id, shown as an example where the user can type one.</summary>
+    public string? ModelIdExample { get; init; }
+
     public bool SupportsSignIn { get; init; }
     public AiSessionSupport Sessions { get; init; }
 
@@ -38,6 +41,9 @@ public sealed record AiProviderCapabilities
 
     /// <summary>The vendor's page that shows the account's usage, when there is one.</summary>
     public Uri? UsagePage { get; init; }
+
+    /// <summary>Where <see cref="UsagePage"/> is, as the user knows it (for example "Claude").</summary>
+    public string? UsagePageName { get; init; }
 
     /// <summary>The provider can use the tools the app offers through <see cref="AiChatRequest.Tools"/>.</summary>
     public bool SupportsAppTools { get; init; }

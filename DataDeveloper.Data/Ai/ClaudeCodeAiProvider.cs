@@ -36,11 +36,13 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
             new("haiku", "Haiku (latest)", IsAlias: true)
         ],
         DefaultModel = DefaultModelId,
+        ModelIdExample = "claude-sonnet-5-5",
         SupportsSignIn = true,
         Sessions = AiSessionSupport.AppAssignedId,
         ReportsUsage = true,
         ReportsRateLimits = true,
         UsagePage = new Uri("https://claude.ai/settings/usage"),
+        UsagePageName = "Claude",
         SupportsAppTools = true
     };
 

@@ -1,0 +1,470 @@
+using DataDeveloper.Data.Ai;
+using DataDeveloper.Data.Enums;
+using DataDeveloper.Data.Models;
+using DataDeveloper.Data.Providers.SqLite;
+using DataDeveloper.Interfaces;
+using DataDeveloper.Services;
+using DataDeveloper.ViewModels;
+using Microsoft.Data.Sqlite;
+using Xunit;
+
+namespace DataDeveloper.Tests.Ai;
+
+/// <summary>Choosing the provider of each chat, with Claude and a second, fake provider.</summary>
+public class AiProviderChoiceTests : IDisposable
+{
+    private const AiProviderType Other = (AiProviderType)99;
+
+    private const string AnswerWithLimits = """
+        {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1793242800,"rateLimitType":"five_hour"}}
+        {"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":10,"output_tokens":5},"modelUsage":{"claude-sonnet-5":{"inputTokens":10,"outputTokens":5,"contextWindow":1000000}}}
+        """;
+
+    private readonly string _folder = Directory.CreateTempSubdirectory("ai-choice").FullName;
+    private readonly SqLiteConnectionSettings _connection = new() { Id = Guid.NewGuid(), Name = "test", Database = "test.db" };
+    private readonly SqliteAiChatHistoryRepository _history;
+    private readonly InMemorySettings _settings = new();
+    private readonly TwoProviderFactory _factory;
+
+    public AiProviderChoiceTests()
+    {
+        _history = new SqliteAiChatHistoryRepository(Path.Combine(_folder, "state.db"));
+        _factory = new TwoProviderFactory(Path.Combine(_folder, "sessions"));
+
+        var executable = Path.Combine(_folder, "claude");
+        File.WriteAllText(executable, string.Empty);
+        _settings.Save(new AiProviderSettings { ExecutablePath = executable });
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        Directory.Delete(_folder, recursive: true);
+    }
+
+    private AiChatViewModel CreateViewModel() =>
+        new(_connection, _factory, _settings, _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+
+    // History
+
+    [Fact]
+    public void History_StoresTheProviderOfEachChat()
+    {
+        var claude = _history.CreateChat(_connection.Id);
+        var other = _history.CreateChat(_connection.Id, providerType: Other);
+
+        var stored = _history.ListChats(_connection.Id).ToDictionary(chat => chat.Id);
+
+        Assert.Equal(AiProviderType.ClaudeCode, claude.ProviderType);
+        Assert.Equal(AiProviderType.ClaudeCode, stored[claude.Id].ProviderType);
+        Assert.Equal(Other, stored[other.Id].ProviderType);
+    }
+
+    [Fact]
+    public void History_ChangingTheProviderForgetsTheSessionOfTheOldOne()
+    {
+        var chat = _history.CreateChat(_connection.Id, model: "opus");
+        _history.SetSessionStarted(chat.Id, true, "thread-1");
+
+        _history.SetChatProvider(chat.Id, Other, "fast");
+
+        var stored = _history.ListChats(_connection.Id).Single();
+        Assert.Equal(Other, stored.ProviderType);
+        Assert.Equal("fast", stored.Model);
+        Assert.False(stored.SessionStarted);
+        Assert.Null(stored.ProviderSessionId);
+    }
+
+    [Fact]
+    public void History_ChatsStoredBeforeProvidersWereChosenAreClaudeChats()
+    {
+        var database = Path.Combine(_folder, "old.db");
+        using (var connection = new SqliteConnection($"Data Source={database}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                                  create table ai_chat (id text primary key, connection_id text not null, title text not null, model text null, created_at text not null, updated_at text not null, cli_session_started integer not null default 0, provider_session_id text null);
+                                  insert into ai_chat values ('0f8fad5b-d9cb-469f-a165-70867728950e', '7c9e6679-7425-40de-944b-e07fc1f90ae7', 'Old', 'opus', '2026-10-01T00:00:00.0000000Z', '2026-10-01T00:00:00.0000000Z', 1, null);
+                                  """;
+            command.ExecuteNonQuery();
+        }
+
+        var chat = new SqliteAiChatHistoryRepository(database).ListChats(Guid.Parse("7c9e6679-7425-40de-944b-e07fc1f90ae7")).Single();
+
+        Assert.Equal(AiProviderType.ClaudeCode, chat.ProviderType);
+        Assert.Equal("opus", chat.Model);
+        Assert.True(chat.SessionStarted);
+    }
+
+    // Settings
+
+    [Fact]
+    public void Settings_DefaultProviderIsUnsetUntilSavedAndRoundTrips()
+    {
+        var database = Path.Combine(_folder, "settings.db");
+        Assert.Null(new SqliteAiSettingsRepository(database).LoadDefaultProvider());
+
+        new SqliteAiSettingsRepository(database).SaveDefaultProvider(Other);
+        Assert.Equal(Other, new SqliteAiSettingsRepository(database).LoadDefaultProvider());
+
+        new SqliteAiSettingsRepository(database).SaveDefaultProvider(AiProviderType.ClaudeCode);
+        Assert.Equal(AiProviderType.ClaudeCode, new SqliteAiSettingsRepository(database).LoadDefaultProvider());
+    }
+
+    [Fact]
+    public void Settings_AreKeptPerProvider()
+    {
+        var repository = new SqliteAiSettingsRepository(Path.Combine(_folder, "settings.db"));
+        repository.Save(new AiProviderSettings { Model = "opus" });
+        repository.Save(new AiProviderSettings { ProviderType = Other, Model = "fast", ExecutablePath = "/opt/other" });
+
+        Assert.Equal("opus", repository.Load(AiProviderType.ClaudeCode).Model);
+        Assert.Null(repository.Load(AiProviderType.ClaudeCode).ExecutablePath);
+        Assert.Equal("fast", repository.Load(Other).Model);
+        Assert.Equal(Other, repository.Load(Other).ProviderType);
+    }
+
+    // Cleanup
+
+    [Fact]
+    public void Cleanup_ForgetsEachSessionWithTheProviderOfItsChat()
+    {
+        var claude = _history.CreateChat(_connection.Id);
+        var other = _history.CreateChat(_connection.Id, providerType: Other);
+        _history.SetSessionStarted(other.Id, true, "thread-9");
+
+        new AiConnectionCleanup(_history, _settings, _factory).Forget(_connection.Id);
+
+        Assert.Equal([claude.Id], _factory.ClaudeForgotten);
+        Assert.Equal("thread-9", Assert.Single(_factory.Fake.Forgotten).ProviderSessionId);
+        Assert.Empty(_history.ListChats(_connection.Id));
+    }
+
+    // Chat
+
+    [Fact]
+    public void NewChat_UsesTheProviderChosenInPreferences()
+    {
+        Assert.Equal(AiProviderType.ClaudeCode, CreateViewModel().ProviderType);
+
+        _settings.SaveDefaultProvider(Other);
+        var viewModel = CreateViewModel();
+
+        Assert.Equal(Other, viewModel.ProviderType);
+        Assert.Equal("fast", viewModel.Model);
+        Assert.Equal(["fast", "deep"], viewModel.ModelOptions.Select(option => option.Id));
+        Assert.Contains("fake-1", viewModel.CustomModelHint);
+    }
+
+    [Fact]
+    public void NewChat_FallsBackToTheFirstProviderWhenTheChosenOneIsGone()
+    {
+        _settings.SaveDefaultProvider((AiProviderType)1234);
+
+        Assert.Equal(AiProviderType.ClaudeCode, CreateViewModel().ProviderType);
+    }
+
+    [Fact]
+    public void StoredChat_OpensWithItsOwnProvider()
+    {
+        _history.CreateChat(_connection.Id, model: "deep", providerType: Other);
+
+        var viewModel = CreateViewModel();
+
+        Assert.Equal(Other, viewModel.ProviderType);
+        Assert.Equal("deep", viewModel.Model);
+        Assert.Null(viewModel.UsagePage);
+        Assert.False(viewModel.ReportsRateLimits);
+        Assert.Empty(viewModel.UsageLimits);
+    }
+
+    [Fact]
+    public void SelectModel_OfTheSameProvider_OnlyChangesTheModel()
+    {
+        var chat = _history.CreateChat(_connection.Id);
+        _history.Append(chat.Id, new AiChatMessage(AiChatRole.User, "q", DateTime.UtcNow));
+        var viewModel = CreateViewModel();
+
+        Assert.False(viewModel.StartsNewChat(AiProviderType.ClaudeCode));
+        viewModel.SelectModel(AiProviderType.ClaudeCode, "opus");
+
+        Assert.Equal("opus", viewModel.Model);
+        Assert.Single(_history.ListChats(_connection.Id));
+        Assert.Equal("opus", _history.ListChats(_connection.Id).Single().Model);
+    }
+
+    [Fact]
+    public void SelectModel_OfAnotherProvider_StartsANewChatWhenTheCurrentOneHasMessages()
+    {
+        var chat = _history.CreateChat(_connection.Id);
+        _history.Append(chat.Id, new AiChatMessage(AiChatRole.User, "q", DateTime.UtcNow));
+        var viewModel = CreateViewModel();
+
+        Assert.True(viewModel.StartsNewChat(Other));
+        viewModel.SelectModel(Other, "deep");
+
+        Assert.Equal(Other, viewModel.ProviderType);
+        Assert.Equal("deep", viewModel.Model);
+        Assert.False(viewModel.HasMessages);
+        Assert.Equal(AiProviderType.ClaudeCode, _history.ListChats(_connection.Id).Single().ProviderType);
+    }
+
+    [Fact]
+    public async Task SelectModel_OfAnotherProvider_MovesAnEmptyStoredChatAndForgetsItsSession()
+    {
+        _factory.Runner.Answer(AnswerWithLimits);
+        var viewModel = CreateViewModel();
+        await viewModel.AskAsync("first");
+        viewModel.ClearCommand.Execute().Subscribe();
+
+        viewModel.SelectModel(Other, "fast");
+
+        var stored = _history.ListChats(_connection.Id).Single();
+        Assert.Equal(Other, stored.ProviderType);
+        Assert.Equal("fast", stored.Model);
+        Assert.False(stored.SessionStarted);
+        Assert.Contains(stored.Id, _factory.ClaudeForgotten);
+    }
+
+    [Fact]
+    public async Task Answers_GoToTheProviderOfTheChatAndUsageIsKeptPerProvider()
+    {
+        _factory.Runner.Answer(AnswerWithLimits);
+        var viewModel = CreateViewModel();
+        await viewModel.AskAsync("to claude");
+        Assert.Equal(2, viewModel.UsageLimits.Count);
+        Assert.StartsWith("This session:", viewModel.SessionUsageText);
+
+        viewModel.SelectModel(Other, "fast");
+        Assert.Empty(viewModel.UsageLimits);
+        Assert.Empty(viewModel.SessionUsageText);
+        Assert.Null(viewModel.UsagePage);
+
+        await viewModel.AskAsync("to the other one");
+
+        Assert.Equal("fast", Assert.Single(_factory.Fake.Requests).Model);
+        Assert.Equal("fake answer", viewModel.Messages.Last().Content);
+        Assert.Equal(
+            [AiProviderType.ClaudeCode, Other],
+            _history.ListChats(_connection.Id).Select(chat => chat.ProviderType).OrderBy(type => (int)type));
+
+        viewModel.SelectModel(AiProviderType.ClaudeCode, "sonnet");
+        Assert.Equal(2, viewModel.UsageLimits.Count);
+        Assert.StartsWith("This session:", viewModel.SessionUsageText);
+        Assert.Equal("Open usage in Claude", viewModel.UsageLinkText);
+    }
+
+    [Fact]
+    public void ChatList_NamesTheProviderOfEachChat()
+    {
+        _history.CreateChat(_connection.Id, providerType: Other);
+
+        var item = Assert.Single(CreateViewModel().Chats);
+
+        Assert.StartsWith(FakeProvider.Name + " · ", item.Subtitle);
+    }
+
+    [Fact]
+    public void DescribeUnavailable_SaysWhyAMissingCliCannotBeUsed()
+    {
+        var viewModel = CreateViewModel();
+
+        Assert.Null(viewModel.DescribeUnavailable(_factory.Find(AiProviderType.ClaudeCode)!));
+        Assert.Equal("not found, set its path in Preferences", viewModel.DescribeUnavailable(_factory.Find(Other)!));
+    }
+
+    [Avalonia.Headless.XUnit.AvaloniaFact]
+    public void ModelMenu_GroupsTheModelsByProviderAndSaysWhyOneCannotBeUsed()
+    {
+        var viewModel = CreateViewModel();
+        var view = new DataDeveloper.Views.AiChatView { DataContext = viewModel };
+        var window = new Avalonia.Controls.Window { Content = view };
+        window.Show();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        var button = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(view)
+            .OfType<Avalonia.Controls.Button>().First(b => b.Name == "ModelButton");
+        var menu = Assert.IsType<Avalonia.Controls.MenuFlyout>(button.Flyout);
+        var items = menu.Items.OfType<Avalonia.Controls.MenuItem>().ToList();
+        var labels = items.Select(i => i.Header as string).ToList();
+
+        Assert.Equal("Claude Code", labels[0]);
+        Assert.False(items[0].IsEnabled);
+        foreach (var option in ClaudeCodeAiProvider.ProviderCapabilities.Models)
+            Assert.Contains(option.Label, labels);
+        Assert.Contains($"{FakeProvider.Name} (not found, set its path in Preferences)", labels);
+        Assert.DoesNotContain("Fast", labels);
+        Assert.Equal("Other Claude Code model...", labels[^1]);
+    }
+
+    // Preferences
+
+    [Fact]
+    public void Preferences_KeepTheEditsOfEachProviderAndSaveThemTogether()
+    {
+        _settings.Save(new AiProviderSettings { ProviderType = Other, Model = "deep" });
+        var preferences = new PreferencesViewModel(_settings, _factory);
+        Assert.True(preferences.HasSeveralProviders);
+        Assert.Equal("Claude Code", preferences.ProviderName);
+
+        preferences.Model = "opus";
+        preferences.SelectedProvider = preferences.Providers[1];
+        Assert.Equal(FakeProvider.Name, preferences.ProviderName);
+        Assert.Equal("deep", preferences.Model);
+        Assert.False(preferences.SupportsSignIn);
+        Assert.Equal(["fast", "deep"], preferences.ModelSuggestions);
+
+        preferences.Model = "fast";
+        preferences.SelectedProvider = preferences.Providers[0];
+        Assert.Equal("opus", preferences.Model);
+
+        preferences.DefaultProvider = preferences.Providers[1];
+        preferences.SaveAll();
+
+        Assert.Equal("opus", _settings.Load(AiProviderType.ClaudeCode).Model);
+        Assert.Equal("fast", _settings.Load(Other).Model);
+        Assert.Equal(Other, _settings.LoadDefaultProvider());
+    }
+
+    [Fact]
+    public void Preferences_OpenOnTheProviderNewChatsUse()
+    {
+        _settings.SaveDefaultProvider(Other);
+
+        var preferences = new PreferencesViewModel(_settings, _factory);
+
+        Assert.Equal(Other, preferences.SelectedProvider!.ProviderType);
+        Assert.Equal(Other, preferences.DefaultProvider!.ProviderType);
+    }
+
+    private sealed class TwoProviderFactory(string sessionsRoot) : AiProviderFactoryService(new NeverRunner(), sessionsRoot)
+    {
+        public ScriptedRunner Runner { get; } = new();
+        public FakeProvider Fake { get; } = new();
+        public List<Guid> ClaudeForgotten { get; } = [];
+
+        public override IReadOnlyList<AiProviderInfo> SupportedProviders { get; } =
+        [
+            new(AiProviderType.ClaudeCode, ClaudeCodeAiProvider.Name, ClaudeCodeAiProvider.ProviderCapabilities),
+            new(Other, FakeProvider.Name, FakeProvider.ProviderCapabilities)
+        ];
+
+        public override IAiProvider Create(AiProviderSettings settings)
+        {
+            if (settings.ProviderType != Other)
+                return new RecordingClaude(new ClaudeCodeAiProvider(Runner, settings), ClaudeForgotten);
+
+            Fake.Model = settings.Model;
+            return Fake;
+        }
+    }
+
+    // Claude itself, noting which sessions it was asked to forget.
+    private sealed class RecordingClaude(IAiProvider inner, List<Guid> forgotten) : IAiProvider
+    {
+        public AiProviderType ProviderType => inner.ProviderType;
+        public string DisplayName => inner.DisplayName;
+        public AiProviderCapabilities Capabilities => inner.Capabilities;
+
+        public Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default) =>
+            inner.CheckAvailabilityAsync(cancellationToken);
+
+        public Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default) =>
+            inner.SendMessageAsync(request, cancellationToken);
+
+        public void ForgetSession(AiSession session) => forgotten.Add(session.Id);
+
+        public Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default) => inner.SignInAsync(cancellationToken);
+    }
+
+    private sealed class FakeProvider : IAiProvider
+    {
+        public const string Name = "Fake AI";
+
+        public static AiProviderCapabilities ProviderCapabilities { get; } = new()
+        {
+            CommandName = "datadeveloper-missing-fake-cli",
+            Models = [new AiModelOption("fast", "Fast"), new AiModelOption("deep", "Deep")],
+            DefaultModel = "fast",
+            ModelIdExample = "fake-1"
+        };
+
+        public List<AiSession> Forgotten { get; } = [];
+        public List<(string? Model, AiChatRequest Request)> Requests { get; } = [];
+        public string? Model { get; set; }
+
+        public AiProviderType ProviderType => Other;
+        public string DisplayName => Name;
+        public AiProviderCapabilities Capabilities => ProviderCapabilities;
+
+        public Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new AiProviderAvailability(true, null, null, null));
+
+        public Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add((Model, request));
+            return Task.FromResult(AiChatResponse.Ok("fake answer"));
+        }
+
+        public void ForgetSession(AiSession session) => Forgotten.Add(session);
+
+        public Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(AiChatResponse.Ok(string.Empty));
+    }
+
+    private sealed class InMemorySettings : IAiSettingsRepository
+    {
+        private readonly Dictionary<AiProviderType, AiProviderSettings> _settings = [];
+        private AiProviderType? _defaultProvider;
+
+        public AiProviderSettings Load(AiProviderType providerType) => _settings.TryGetValue(providerType, out var stored)
+            ? new AiProviderSettings
+            {
+                ProviderType = providerType,
+                ExecutablePath = stored.ExecutablePath,
+                Model = stored.Model,
+                TimeoutSeconds = stored.TimeoutSeconds
+            }
+            : new AiProviderSettings { ProviderType = providerType };
+
+        public void Save(AiProviderSettings settings) => _settings[settings.ProviderType] = settings;
+
+        public AiProviderType? LoadDefaultProvider() => _defaultProvider;
+
+        public void SaveDefaultProvider(AiProviderType providerType) => _defaultProvider = providerType;
+
+        public bool LoadSendWithModifier() => false;
+
+        public void SaveSendWithModifier(bool value) { }
+    }
+
+    private sealed class ScriptedRunner : ICliProcessRunner
+    {
+        private readonly Queue<CliProcessResult> _answers = new();
+
+        public void Answer(string json) => _answers.Enqueue(new CliProcessResult(
+            true, 0, ClaudeCodeAiProviderTests.Init + "\n" + json, string.Empty, false));
+
+        public Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_answers.Dequeue());
+    }
+
+    private sealed class NeverRunner : ICliProcessRunner
+    {
+        public Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class EmptySource : IAiSchemaSource
+    {
+        public Task<IReadOnlyList<DbObjectRef>> ListTablesAndViewsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<DbObjectRef>>([]);
+
+        public Task<IReadOnlyList<ColumnModel>> GetColumnsAsync(DbObjectRef table, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ColumnModel>>([]);
+
+        public Task<TableKeys> GetKeysAsync(DbObjectRef table, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TableKeys());
+    }
+}
