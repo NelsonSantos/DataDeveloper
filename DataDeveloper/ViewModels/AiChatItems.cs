@@ -103,12 +103,14 @@ public sealed partial class AiChatListItem : ViewModelBase
         DateTime nowUtc,
         Action<AiChatListItem> select,
         Action<AiChatListItem> rename,
-        Action<AiChatListItem> delete)
+        Action<AiChatListItem> delete,
+        string? providerName = null)
     {
         Id = chat.Id;
         Title = chat.Title;
         IsCurrent = isCurrent;
-        Subtitle = DescribeActivity(chat, nowUtc);
+        // The provider is named only when there is more than one to tell apart.
+        Subtitle = providerName is null ? DescribeActivity(chat, nowUtc) : $"{providerName} · {DescribeActivity(chat, nowUtc)}";
 
         SelectCommand = ReactiveCommand.Create(() => select(this));
         BeginRenameCommand = ReactiveCommand.Create(() =>

@@ -14,6 +14,7 @@ public enum AiChatRole
 public sealed record AiChatMessage(AiChatRole Role, string Content, DateTime CreatedAtUtc, string? ModelContent = null);
 
 /// <summary>One conversation of a connection's AI assistant (a "task"), as listed in the chat picker.</summary>
+/// <param name="ProviderType">The provider the conversation belongs to; its session can only be resumed there.</param>
 public sealed record AiChatInfo(
     Guid Id,
     Guid ConnectionId,
@@ -23,7 +24,8 @@ public sealed record AiChatInfo(
     DateTime UpdatedAtUtc,
     int MessageCount,
     bool SessionStarted = false,
-    string? ProviderSessionId = null);
+    string? ProviderSessionId = null,
+    AiProviderType ProviderType = AiProviderType.ClaudeCode);
 
 /// <summary>
 /// A conversation kept by the provider itself, so each call sends only the new message and the provider reuses what it

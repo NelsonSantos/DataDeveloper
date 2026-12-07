@@ -8,6 +8,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia;
 using Avalonia.Threading;
@@ -29,8 +30,6 @@ public partial class AiChatView : UserControl
 
         // The TextBox handles Enter itself (new line) before a bubbling KeyDown reaches us, so listen while tunnelling.
         DraftBox.AddHandler(KeyDownEvent, OnDraftKeyDown, RoutingStrategies.Tunnel);
-
-        BuildModelMenu();
 
         GotFocus += OnDescendantGotFocus;
     }
@@ -77,6 +76,7 @@ public partial class AiChatView : UserControl
         _viewModel = DataContext as AiChatViewModel;
         if (_viewModel is not null)
         {
+            BuildModelMenu();
             _viewModel.Messages.CollectionChanged += OnMessagesChanged;
             Dispatcher.UIThread.Post(MessagesScroller.ScrollToEnd, DispatcherPriority.Background);
         }
@@ -126,47 +126,90 @@ public partial class AiChatView : UserControl
             _viewModel.SendWithModifier = true;
     }
 
-    // Built once from AiChatViewModel.ModelOptions, so the list lives in a single place. Items must exist before the
-    // menu opens: an empty MenuFlyout shows up as a thin empty line.
+    private sealed record ModelChoice(AiProviderType ProviderType, string ModelId);
+
+    // Built from the providers' capabilities whenever the chat or its provider changes. Items must exist before the menu
+    // opens: an empty MenuFlyout shows up as a thin empty line.
     private void BuildModelMenu()
     {
-        if (ModelButton.Flyout is not MenuFlyout menu)
+        if (ModelButton.Flyout is not MenuFlyout menu || _viewModel is null)
             return;
 
-        menu.Items.Add(CreateModelItem("CLI default", string.Empty));
-        menu.Items.Add(new Separator());
+        menu.Items.Clear();
+        var providers = _viewModel.Providers;
+        var several = providers.Count > 1;
 
-        foreach (var option in AiChatViewModel.ModelOptions)
-            menu.Items.Add(CreateModelItem(option.Label, option.Id));
+        foreach (var provider in providers)
+        {
+            if (several)
+            {
+                if (menu.Items.Count > 0)
+                    menu.Items.Add(new Separator());
+
+                // With several providers each group is named, with why it can't be used or what choosing it does.
+                var unavailable = _viewModel.DescribeUnavailable(provider);
+                var note = unavailable ?? (_viewModel.StartsNewChat(provider.ProviderType) ? "starts a new chat" : null);
+                menu.Items.Add(new MenuItem
+                {
+                    Header = note is null ? provider.DisplayName : $"{provider.DisplayName} ({note})",
+                    IsEnabled = false,
+                    FontWeight = FontWeight.SemiBold
+                });
+
+                if (unavailable is not null)
+                    continue;
+            }
+
+            menu.Items.Add(CreateModelItem("CLI default", provider.ProviderType, string.Empty));
+            if (!several)
+                menu.Items.Add(new Separator());
+
+            foreach (var option in provider.Capabilities.Models)
+                menu.Items.Add(CreateModelItem(option.Label, provider.ProviderType, option.Id));
+        }
 
         menu.Items.Add(new Separator());
-        var other = new MenuItem { Header = "Other model..." };
+        var other = new MenuItem { Header = several ? $"Other {_viewModel.Provider.DisplayName} model..." : "Other model..." };
         other.Click += OnOtherModelClick;
         menu.Items.Add(other);
+        CheckCurrentModel(menu);
     }
 
-    private MenuItem CreateModelItem(string header, string id)
+    private MenuItem CreateModelItem(string header, AiProviderType providerType, string id)
     {
-        var item = new MenuItem { Header = header, Tag = id, ToggleType = MenuItemToggleType.Radio, GroupName = "Model" };
+        var item = new MenuItem
+        {
+            Header = header,
+            Tag = new ModelChoice(providerType, id),
+            ToggleType = MenuItemToggleType.Radio,
+            GroupName = "Model"
+        };
         item.Click += OnModelItemClick;
         return item;
     }
 
+    // Rebuilt on opening so availability and "starts a new chat" are current.
+    private void OnModelMenuOpening(object? sender, EventArgs e) => BuildModelMenu();
+
     // The check mark follows the current model, including one typed by the user (which matches no item).
-    private void OnModelMenuOpening(object? sender, EventArgs e)
+    private void CheckCurrentModel(MenuFlyout menu)
     {
-        if (_viewModel is null || sender is not MenuFlyout menu)
+        if (_viewModel is null)
             return;
 
         var current = _viewModel.Model?.Trim() ?? string.Empty;
-        foreach (var item in menu.Items.OfType<MenuItem>().Where(i => i.Tag is string))
-            item.IsChecked = string.Equals((string)item.Tag!, current, StringComparison.OrdinalIgnoreCase);
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            if (item.Tag is ModelChoice choice)
+                item.IsChecked = choice.ProviderType == _viewModel.ProviderType &&
+                                 string.Equals(choice.ModelId, current, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private void OnModelItemClick(object? sender, RoutedEventArgs e)
     {
-        if (_viewModel is not null && sender is MenuItem { Tag: string id })
-            _viewModel.Model = id;
+        if (_viewModel is not null && sender is MenuItem { Tag: ModelChoice choice })
+            _viewModel.SelectModel(choice.ProviderType, choice.ModelId);
     }
 
     private void OnOtherModelClick(object? sender, RoutedEventArgs e)
@@ -210,7 +253,10 @@ public partial class AiChatView : UserControl
     private async void OnOpenUsageClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is { } topLevel)
-            await topLevel.Launcher.LaunchUriAsync(ClaudeCodeAiProvider.ProviderCapabilities.UsagePage!);
+        {
+            if (_viewModel?.UsagePage is { } page)
+                await topLevel.Launcher.LaunchUriAsync(page);
+        }
     }
 
     private void OnChatListOpened(object? sender, EventArgs e)

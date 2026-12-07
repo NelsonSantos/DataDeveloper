@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reactive;
+using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
@@ -22,7 +23,10 @@ public partial class PreferencesViewModel : ViewModelBase
 
     private readonly IAiSettingsRepository? _settingsRepository;
     private readonly AiProviderFactoryService? _providerFactory;
-    private readonly AiProviderType _providerType = AiProviderType.ClaudeCode;
+
+    // Edits of each provider's settings, kept while the user switches between providers and saved together.
+    private readonly Dictionary<AiProviderType, AiProviderSettings> _drafts = [];
+    private AiProviderType _providerType = AiProviderType.ClaudeCode;
 
     // Parameterless constructor is only for the XAML designer.
     public PreferencesViewModel()
@@ -38,12 +42,20 @@ public partial class PreferencesViewModel : ViewModelBase
         _settingsRepository = settingsRepository;
         _providerFactory = providerFactory;
 
-        var settings = settingsRepository.Load(_providerType);
-        _executablePath = settings.ExecutablePath ?? string.Empty;
-        _model = settings.Model ?? string.Empty;
-        _timeoutSeconds = settings.TimeoutSeconds;
-        ProviderName = providerFactory.SupportedProviders[0].DisplayName;
-        DetectedPath = LocateExecutable();
+        Providers = providerFactory.SupportedProviders;
+        foreach (var provider in Providers)
+            _drafts[provider.ProviderType] = settingsRepository.Load(provider.ProviderType);
+
+        var chosen = settingsRepository.LoadDefaultProvider();
+        _defaultProvider = Providers.FirstOrDefault(provider => provider.ProviderType == chosen) ?? Providers[0];
+        _selectedProvider = _defaultProvider;
+        ShowProvider(_selectedProvider);
+
+        this.WhenAnyValue(vm => vm.SelectedProvider).Skip(1).Subscribe(provider =>
+        {
+            KeepEdits();
+            ShowProvider(provider);
+        });
 
         SaveCommand = ReactiveCommand.Create<StyledElement>(element => Save(element));
         CancelCommand = ReactiveCommand.Create<StyledElement>(element => element.GetParentWindow().Close());
@@ -52,9 +64,21 @@ public partial class PreferencesViewModel : ViewModelBase
         SignInCommand = ReactiveCommand.CreateFromTask(SignInAsync, idle);
     }
 
-    public string ProviderName { get; } = "Claude Code";
+    /// <summary>The providers whose settings can be edited; the dialog lets the user pick one when there are several.</summary>
+    public IReadOnlyList<AiProviderInfo> Providers { get; } = [];
 
-    public string DetectedPath { get; private set; } = string.Empty;
+    public bool HasSeveralProviders => Providers.Count > 1;
+
+    /// <summary>The provider whose settings are shown.</summary>
+    [Reactive] private AiProviderInfo? _selectedProvider;
+
+    /// <summary>The provider new chats start with.</summary>
+    [Reactive] private AiProviderInfo? _defaultProvider;
+
+    [Reactive] private string _providerName = "Claude Code";
+    [Reactive] private string _detectedPath = string.Empty;
+    [Reactive] private bool _supportsSignIn = true;
+    [Reactive] private IReadOnlyList<string> _modelSuggestions = [];
 
     [Reactive] private string _executablePath = string.Empty;
     [Reactive] private string _model = string.Empty;
@@ -69,16 +93,31 @@ public partial class PreferencesViewModel : ViewModelBase
     public ReactiveCommand<Unit, Unit> TestCommand { get; }
     public ReactiveCommand<Unit, Unit> SignInCommand { get; }
 
-    public IReadOnlyList<string> ModelSuggestions { get; } = AiChatViewModel.ModelOptions.Select(option => option.Id).ToList();
-
     public decimal MinTimeoutSeconds => AiProviderSettings.MinTimeoutSeconds;
     public decimal MaxTimeoutSeconds => AiProviderSettings.MaxTimeoutSeconds;
 
-    private string LocateExecutable()
+    private void ShowProvider(AiProviderInfo? provider)
     {
-        var path = CliExecutableLocator.Locate(ClaudeCodeAiProvider.ProviderCapabilities.CommandName);
-        return path ?? "not found";
+        if (provider is null)
+            return;
+
+        _providerType = provider.ProviderType;
+        var settings = _drafts[provider.ProviderType];
+        ExecutablePath = settings.ExecutablePath ?? string.Empty;
+        Model = settings.Model ?? string.Empty;
+        TimeoutSeconds = settings.TimeoutSeconds;
+        ProviderName = provider.DisplayName;
+        SupportsSignIn = provider.Capabilities.SupportsSignIn;
+        ModelSuggestions = provider.Capabilities.Models.Select(option => option.Id).ToList();
+        DetectedPath = CliExecutableLocator.Locate(provider.Capabilities.CommandName) ?? "not found";
+
+        // A result belongs to the provider it was run for.
+        TestResult = string.Empty;
+        TestSucceeded = false;
+        TestFailed = false;
     }
+
+    private void KeepEdits() => _drafts[_providerType] = BuildSettings();
 
     private AiProviderSettings BuildSettings() => new()
     {
@@ -92,8 +131,22 @@ public partial class PreferencesViewModel : ViewModelBase
 
     private void Save(StyledElement element)
     {
-        _settingsRepository?.Save(BuildSettings());
+        SaveAll();
         element.GetParentWindow().Close(true);
+    }
+
+    /// <summary>Stores the settings of every provider and the one new chats start with.</summary>
+    public void SaveAll()
+    {
+        if (_settingsRepository is null)
+            return;
+
+        KeepEdits();
+        foreach (var settings in _drafts.Values)
+            _settingsRepository.Save(settings);
+
+        if (DefaultProvider is { } provider)
+            _settingsRepository.SaveDefaultProvider(provider.ProviderType);
     }
 
     private async Task SignInAsync()

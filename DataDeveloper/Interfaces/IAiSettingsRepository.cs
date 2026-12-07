@@ -11,4 +11,11 @@ public interface IAiSettingsRepository
     bool LoadSendWithModifier();
 
     void SaveSendWithModifier(bool value);
+
+    /// <summary>The provider new chats start with; null until the user picks one.</summary>
+    AiProviderType? LoadDefaultProvider() => null;
+
+    void SaveDefaultProvider(AiProviderType providerType)
+    {
+    }
 }

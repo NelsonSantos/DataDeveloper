@@ -819,7 +819,7 @@ public class AiChatViewModelTests : IDisposable
 
         Assert.Contains("CLI default", labels);
         Assert.Contains("Other model...", labels);
-        foreach (var option in AiChatViewModel.ModelOptions)
+        foreach (var option in viewModel.ModelOptions)
             Assert.Contains(option.Label, labels);
     }
 

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using DataDeveloper.Data.Ai;
 using DataDeveloper.Interfaces;
 
@@ -13,23 +14,29 @@ public sealed class AiConnectionCleanup(
 {
     public void Forget(Guid connectionId)
     {
-        try
+        var folder = providerFactory.GetSessionFolder(connectionId);
+
+        // Each chat's session is kept by the CLI of its own provider.
+        foreach (var chats in history.ListChats(connectionId).GroupBy(chat => chat.ProviderType))
         {
-            var provider = providerFactory.Create(settings.Load(providerFactory.SupportedProviders[0].ProviderType));
-            var folder = providerFactory.GetSessionFolder(connectionId);
-            foreach (var chat in history.ListChats(connectionId))
-                provider.ForgetSession(new AiSession(chat.Id, chat.SessionStarted, folder, chat.ProviderSessionId));
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            // The sessions are only a cache of the conversations; a CLI that is missing must not block the deletion.
+            try
+            {
+                var provider = providerFactory.Create(settings.Load(chats.Key));
+                foreach (var chat in chats)
+                    provider.ForgetSession(new AiSession(chat.Id, chat.SessionStarted, folder, chat.ProviderSessionId));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // The sessions are only a cache of the conversations; a CLI that is missing, or a provider the app no
+                // longer supports, must not block the deletion.
+            }
         }
 
         history.DeleteConnectionChats(connectionId);
 
         try
         {
-            if (providerFactory.GetSessionFolder(connectionId) is { } folder && Directory.Exists(folder))
+            if (folder is not null && Directory.Exists(folder))
                 Directory.Delete(folder, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

@@ -3,6 +3,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:DataDeveloper.ViewModels"
+             xmlns:ai="clr-namespace:DataDeveloper.Data.Ai;assembly=DataDeveloper.Data"
              mc:Ignorable="d" d:DesignWidth="560" d:DesignHeight="440"
              x:Class="DataDeveloper.Views.PreferencesDialogView"
              x:DataType="vm:PreferencesViewModel">
@@ -32,9 +33,15 @@
                        FontSize="12"
                        Opacity="0.8" />
 
-            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" Margin="0,8,0,0">
+            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10" Margin="0,8,0,0">
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Provider" VerticalAlignment="Center" />
-                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding ProviderName}" VerticalAlignment="Center" />
+                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding ProviderName}" VerticalAlignment="Center"
+                           IsVisible="{Binding !HasSeveralProviders}" />
+                <ComboBox Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch"
+                          IsVisible="{Binding HasSeveralProviders}"
+                          ItemsSource="{Binding Providers}"
+                          SelectedItem="{Binding SelectedProvider, Mode=TwoWay}"
+                          DisplayMemberBinding="{Binding DisplayName, x:DataType=ai:AiProviderInfo}" />
 
                 <TextBlock Grid.Row="1" Grid.Column="0" Text="Executable path" VerticalAlignment="Center" />
                 <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
@@ -55,6 +62,14 @@
                           ItemsSource="{Binding ModelSuggestions}"
                           Text="{Binding Model, Mode=TwoWay}" />
 
+                <TextBlock Grid.Row="4" Grid.Column="0" Text="New chats use" VerticalAlignment="Center"
+                           IsVisible="{Binding HasSeveralProviders}" />
+                <ComboBox Grid.Row="4" Grid.Column="1" HorizontalAlignment="Stretch"
+                          IsVisible="{Binding HasSeveralProviders}"
+                          ItemsSource="{Binding Providers}"
+                          SelectedItem="{Binding DefaultProvider, Mode=TwoWay}"
+                          DisplayMemberBinding="{Binding DisplayName, x:DataType=ai:AiProviderInfo}" />
+
                 <TextBlock Grid.Row="3" Grid.Column="0" Text="Timeout (seconds)" VerticalAlignment="Center" />
                 <NumericUpDown Grid.Row="3" Grid.Column="1"
                                HorizontalAlignment="Left"
@@ -68,7 +83,7 @@
 
             <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
                 <Button Content="Test" Classes="dialog-button" Command="{Binding TestCommand}" />
-                <Button Content="Sign in" Classes="dialog-button" Command="{Binding SignInCommand}" />
+                <Button Content="Sign in" Classes="dialog-button" Command="{Binding SignInCommand}" IsVisible="{Binding SupportsSignIn}" />
                 <TextBlock Text="Test sends a short message to check the CLI. Sign in opens the browser to authenticate it."
                            FontSize="11" Opacity="0.7" VerticalAlignment="Center" TextWrapping="Wrap" />
             </StackPanel>
