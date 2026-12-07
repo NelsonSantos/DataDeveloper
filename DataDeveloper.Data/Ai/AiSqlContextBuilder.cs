@@ -196,45 +196,54 @@ public sealed partial class AiSqlContextBuilder
 
     private async Task<string> DescribeAsync(DbObjectRef table, CancellationToken cancellationToken)
     {
-        var builder = new StringBuilder();
-        builder.AppendLine($"{(table.Kind == DbObjectKind.View ? "View" : "Table")} {table.QualifiedName}:");
-
         try
         {
-            foreach (var column in await _source.GetColumnsAsync(table, cancellationToken))
-            {
-                builder.Append("  - ").Append(column.Name).Append(' ').Append(DescribeType(column));
-                if (column.IsPrimaryKey)
-                    builder.Append(", primary key");
-                if (!column.IsNullable)
-                    builder.Append(", not null");
-                builder.AppendLine();
-            }
-
-            if (table.Kind == DbObjectKind.Table)
-            {
-                var keys = await _source.GetKeysAsync(table, cancellationToken);
-                foreach (var foreignKey in keys.ForeignKeyColumns.GroupBy(k => k.ConstraintName))
-                {
-                    var ordered = foreignKey.OrderBy(k => k.OrdinalPosition).ToList();
-                    var target = ordered[0];
-                    var targetName = string.IsNullOrEmpty(target.ReferencedSchemaName)
-                        ? target.ReferencedTableName
-                        : $"{target.ReferencedSchemaName}.{target.ReferencedTableName}";
-                    builder.AppendLine($"  foreign key ({string.Join(", ", ordered.Select(k => k.ColumnName))}) -> {targetName}({string.Join(", ", ordered.Select(k => k.ReferencedColumnName))})");
-                }
-
-                foreach (var unique in keys.UniqueConstraintColumns.GroupBy(k => k.ConstraintName))
-                    builder.AppendLine($"  unique ({string.Join(", ", unique.OrderBy(k => k.OrdinalPosition).Select(k => k.ColumnName))})");
-            }
+            var columns = await _source.GetColumnsAsync(table, cancellationToken);
+            var keys = table.Kind == DbObjectKind.Table ? await _source.GetKeysAsync(table, cancellationToken) : null;
+            return FormatStructure(table, columns, keys);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            builder.AppendLine($"  (structure could not be read: {exception.Message})");
+            return Header(table) + Environment.NewLine + $"  (structure could not be read: {exception.Message})" + Environment.NewLine;
         }
+    }
+
+    /// <summary>The text that describes one table or view, the same in the prompt and in the answers of the AI tools.</summary>
+    public static string FormatStructure(DbObjectRef table, IEnumerable<ColumnModel> columns, TableKeys? keys)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine(Header(table));
+
+        foreach (var column in columns)
+        {
+            builder.Append("  - ").Append(column.Name).Append(' ').Append(DescribeType(column));
+            if (column.IsPrimaryKey)
+                builder.Append(", primary key");
+            if (!column.IsNullable)
+                builder.Append(", not null");
+            builder.AppendLine();
+        }
+
+        if (keys is null)
+            return builder.ToString();
+
+        foreach (var foreignKey in keys.ForeignKeyColumns.GroupBy(k => k.ConstraintName))
+        {
+            var ordered = foreignKey.OrderBy(k => k.OrdinalPosition).ToList();
+            var target = ordered[0];
+            var targetName = string.IsNullOrEmpty(target.ReferencedSchemaName)
+                ? target.ReferencedTableName
+                : $"{target.ReferencedSchemaName}.{target.ReferencedTableName}";
+            builder.AppendLine($"  foreign key ({string.Join(", ", ordered.Select(k => k.ColumnName))}) -> {targetName}({string.Join(", ", ordered.Select(k => k.ReferencedColumnName))})");
+        }
+
+        foreach (var unique in keys.UniqueConstraintColumns.GroupBy(k => k.ConstraintName))
+            builder.AppendLine($"  unique ({string.Join(", ", unique.OrderBy(k => k.OrdinalPosition).Select(k => k.ColumnName))})");
 
         return builder.ToString();
     }
+
+    private static string Header(DbObjectRef table) => $"{(table.Kind == DbObjectKind.View ? "View" : "Table")} {table.QualifiedName}:";
 
     private static string DescribeType(ColumnModel column)
     {

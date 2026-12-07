@@ -60,6 +60,16 @@ RUN_DB_INTEGRATION_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.c
 - To run only SQLite, which needs no Docker, filter on `FullyQualifiedName~TableDiagramIntegrationTests.SqLite`.
 - The layout, canvas and tab behavior are covered by the regular tests under `DataDeveloper.Tests/Diagram`.
 
+### AI metadata tools
+
+The app hosts an MCP server (`DataDeveloper.Data/Ai/Mcp`) that offers the `list_tables` and `describe_table` tools to the AI. Its protocol, authentication and tool tests, including one against a real SQLite file, run with the regular tests under `DataDeveloper.Tests/Ai/Mcp`. To run both tools against each provider's seeded database:
+
+```bash
+RUN_DB_INTEGRATION_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.csproj --filter "FullyQualifiedName~AiMetadataToolsIntegrationTests"
+```
+
+- Any new tool must keep the same rules: read-only, no SQL or SQL fragment as an argument, names checked against the catalog and no row data in the answer.
+
 ### SSH tunnel
 
 The compose file also builds and starts an SSH server (`datadeveloper-integration-ssh`, published only on `127.0.0.1:2222`, user `tunnel`). The first start downloads the Alpine base image and the OpenSSH package. To start only what the tunnel tests need, besides the databases:
