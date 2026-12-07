@@ -30,9 +30,10 @@ public class AiProviderContractTests : IDisposable
     {
         var factory = new AiProviderFactoryService(new VersionRunner());
 
-        var info = Assert.Single(factory.SupportedProviders);
+        var info = factory.SupportedProviders[0];
         var capabilities = info.Capabilities;
 
+        Assert.Equal(AiProviderType.ClaudeCode, info.ProviderType);
         Assert.Same(capabilities, factory.Create(new AiProviderSettings()).Capabilities);
         Assert.Equal("claude", capabilities.CommandName);
         Assert.Equal("sonnet", capabilities.DefaultModel);
@@ -42,6 +43,25 @@ public class AiProviderContractTests : IDisposable
         Assert.True(capabilities.ReportsUsage);
         Assert.True(capabilities.ReportsRateLimits);
         Assert.Equal("https://claude.ai/settings/usage", capabilities.UsagePage!.AbsoluteUri);
+        Assert.True(capabilities.SupportsAppTools);
+    }
+
+    [Fact]
+    public void Capabilities_OfCodexAreKnownWithoutCreatingAProvider()
+    {
+        var factory = new AiProviderFactoryService(new VersionRunner(), codexHome: _folder);
+
+        var capabilities = factory.Find(AiProviderType.Codex)!.Capabilities;
+
+        Assert.Same(capabilities, factory.Create(new AiProviderSettings { ProviderType = AiProviderType.Codex }).Capabilities);
+        Assert.Equal("codex", capabilities.CommandName);
+        Assert.Null(capabilities.DefaultModel);
+        Assert.Empty(capabilities.Models);
+        Assert.Equal(AiSessionSupport.ProviderAssignedId, capabilities.Sessions);
+        Assert.True(capabilities.SupportsSignIn);
+        Assert.True(capabilities.ReportsUsage);
+        Assert.True(capabilities.ReportsRateLimits);
+        Assert.Equal("ChatGPT", capabilities.UsagePageName);
         Assert.True(capabilities.SupportsAppTools);
     }
 

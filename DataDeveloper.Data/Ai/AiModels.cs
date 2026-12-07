@@ -82,7 +82,8 @@ public sealed record AiUsage(
 /// <summary>State of one of the account's usage windows as reported by the CLI (for example the 5 hour session).</summary>
 /// <param name="Status">"allowed" while there is room; anything else means the window is limited or close to it.</param>
 /// <param name="WindowType">The CLI's name for the window, such as "five_hour" or "seven_day".</param>
-public sealed record AiRateLimit(string Status, DateTime? ResetsAtUtc, string? WindowType, bool IsUsingOverage = false)
+/// <param name="UsedPercent">How much of the window is used, when the CLI reports it.</param>
+public sealed record AiRateLimit(string Status, DateTime? ResetsAtUtc, string? WindowType, bool IsUsingOverage = false, int? UsedPercent = null)
 {
     public bool IsAllowed => string.Equals(Status, "allowed", StringComparison.OrdinalIgnoreCase);
 }

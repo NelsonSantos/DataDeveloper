@@ -133,7 +133,7 @@ public partial class AiChatViewModel : ViewModelBase
 
     public string UsageLinkText => $"Open usage in {Provider.Capabilities.UsagePageName ?? Provider.DisplayName}";
 
-    public string UsageLinkTip => $"Percentages of your plan limits are only shown by {Provider.Capabilities.UsagePageName ?? Provider.DisplayName}.";
+    public string UsageLinkTip => $"Your plan's full usage is shown by {Provider.Capabilities.UsagePageName ?? Provider.DisplayName}.";
 
     public bool ReportsRateLimits => Provider.Capabilities.ReportsRateLimits;
 

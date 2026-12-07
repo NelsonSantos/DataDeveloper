@@ -6,7 +6,7 @@ namespace DataDeveloper.Data.Ai;
 
 public sealed class CliProcessRunner : ICliProcessRunner
 {
-    public async Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default)
+    private static ProcessStartInfo CreateStartInfo(CliProcessRequest request)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -18,7 +18,9 @@ public sealed class CliProcessRunner : ICliProcessRunner
             UseShellExecute = false,
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
+            StandardErrorEncoding = Encoding.UTF8,
+            // Without this .NET writes a byte order mark first, which a JSON reader on the other side refuses.
+            StandardInputEncoding = new UTF8Encoding(false)
         };
 
         // ArgumentList (never a joined string) so prompt text can't be interpreted by a shell.
@@ -26,6 +28,32 @@ public sealed class CliProcessRunner : ICliProcessRunner
             startInfo.ArgumentList.Add(argument);
 
         CliExecutableLocator.ExtendPath(startInfo.Environment);
+
+        foreach (var (name, value) in request.Environment ?? new Dictionary<string, string>())
+            startInfo.Environment[name] = value;
+
+        return startInfo;
+    }
+
+    public ICliInteractiveProcess StartInteractive(CliProcessRequest request)
+    {
+        var process = new Process { StartInfo = CreateStartInfo(request) };
+        try
+        {
+            process.Start();
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or FileNotFoundException)
+        {
+            process.Dispose();
+            throw new CliProcessStartException(exception.Message, exception);
+        }
+
+        return new InteractiveProcess(process);
+    }
+
+    public async Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default)
+    {
+        var startInfo = CreateStartInfo(request);
 
         using var process = new Process { StartInfo = startInfo };
 
@@ -132,6 +160,65 @@ public sealed class CliProcessRunner : ICliProcessRunner
         }
         catch (InvalidOperationException)
         {
+        }
+    }
+
+    private sealed class InteractiveProcess : ICliInteractiveProcess
+    {
+        private readonly Process _process;
+        private readonly StringBuilder _standardError = new();
+        private readonly Task _errorTask;
+
+        public InteractiveProcess(Process process)
+        {
+            _process = process;
+            _errorTask = Task.Run(async () =>
+            {
+                var buffer = new char[4096];
+                int read;
+                while ((read = await process.StandardError.ReadAsync(buffer, CancellationToken.None)) > 0)
+                {
+                    lock (_standardError)
+                    {
+                        // Only the start of it is ever shown; a chatty process must not grow it without end.
+                        if (_standardError.Length < 64 * 1024)
+                            _standardError.Append(buffer, 0, read);
+                    }
+                }
+            });
+        }
+
+        public string StandardError
+        {
+            get
+            {
+                lock (_standardError)
+                    return _standardError.ToString();
+            }
+        }
+
+        public async Task WriteLineAsync(string line, CancellationToken cancellationToken = default)
+        {
+            await _process.StandardInput.WriteAsync((line + "\n").AsMemory(), cancellationToken);
+            await _process.StandardInput.FlushAsync(cancellationToken);
+        }
+
+        public async Task<string?> ReadLineAsync(CancellationToken cancellationToken = default) =>
+            await _process.StandardOutput.ReadLineAsync(cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            TryKill(_process);
+            try
+            {
+                await _process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+                await _errorTask.WaitAsync(TimeSpan.FromSeconds(1));
+            }
+            catch (Exception exception) when (exception is TimeoutException or InvalidOperationException or IOException)
+            {
+            }
+
+            _process.Dispose();
         }
     }
 }

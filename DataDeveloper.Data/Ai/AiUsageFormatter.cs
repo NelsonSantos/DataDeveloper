@@ -30,7 +30,9 @@ public static class AiUsageFormatter
     /// <summary>"within the limit · resets Thu 12:00 AM"; a window that is not "allowed" is spelled out so it stands out.</summary>
     public static string DescribeRateLimitState(AiRateLimit limit, DateTime nowLocal)
     {
-        var text = limit.IsAllowed ? "within the limit" : limit.Status.Replace('_', ' ');
+        var text = limit.IsAllowed
+            ? limit.UsedPercent is { } used ? $"{used}% used" : "within the limit"
+            : limit.Status.Replace('_', ' ');
 
         if (limit.IsUsingOverage)
             text += " · using extra usage";

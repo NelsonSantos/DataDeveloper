@@ -53,6 +53,9 @@ public abstract class CliAiProviderBase : IAiProvider
     /// <summary>Arguments of the CLI's own sign-in command, or null when it has none.</summary>
     protected virtual IReadOnlyList<string>? LoginArguments => null;
 
+    /// <summary>Variables every process of this CLI gets, such as its own config folder.</summary>
+    protected virtual IReadOnlyDictionary<string, string>? ProcessEnvironment => null;
+
     public async Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default)
     {
         var executable = Locate();
@@ -143,7 +146,7 @@ public abstract class CliAiProviderBase : IAiProvider
         return created;
     }
 
-    private string? Locate() => CliExecutableLocator.Locate(Capabilities.CommandName, Settings.ExecutablePath);
+    protected string? Locate() => CliExecutableLocator.Locate(Capabilities.CommandName, Settings.ExecutablePath);
 
     private async Task<AiLockdownStatus> CheckLockdownAsync(string executable, CancellationToken cancellationToken)
     {
@@ -169,30 +172,46 @@ public abstract class CliAiProviderBase : IAiProvider
         string? workingDirectory = null,
         Func<string, bool>? continueAfterLine = null)
     {
-        var fileName = executable;
-        var processArguments = arguments;
-
-        // Windows can't start npm's .cmd/.bat shims directly.
-        if (OperatingSystem.IsWindows() &&
-            (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
-             executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)))
-        {
-            fileName = "cmd.exe";
-            processArguments = ["/c", executable, .. arguments];
-        }
-
-        // A neutral folder keeps the CLI from picking up project files (e.g. CLAUDE.md) from the app's folder. A session's
-        // own folder is neutral too, and it is what keeps the CLI's stored sessions apart from the user's projects.
-        var folder = Path.GetTempPath();
-        if (!string.IsNullOrWhiteSpace(workingDirectory))
-        {
-            Directory.CreateDirectory(workingDirectory);
-            folder = workingDirectory;
-        }
-
+        var (fileName, processArguments) = Launcher(executable, arguments);
         return _runner.RunAsync(
-            new CliProcessRequest(fileName, processArguments, standardInput, folder, timeout, continueAfterLine),
+            new CliProcessRequest(fileName, processArguments, standardInput, Folder(workingDirectory), timeout, continueAfterLine,
+                ProcessEnvironment),
             cancellationToken);
+    }
+
+    /// <summary>Starts the CLI to talk to it while it runs; throws <see cref="CliProcessStartException"/> when it can't start.</summary>
+    protected ICliInteractiveProcess StartInteractive(
+        string executable,
+        IReadOnlyList<string> arguments,
+        string? workingDirectory = null,
+        IReadOnlyDictionary<string, string>? environment = null)
+    {
+        var variables = new Dictionary<string, string>(ProcessEnvironment ?? new Dictionary<string, string>());
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>())
+            variables[name] = value;
+
+        var (fileName, processArguments) = Launcher(executable, arguments);
+        return _runner.StartInteractive(
+            new CliProcessRequest(fileName, processArguments, null, Folder(workingDirectory), Timeout.InfiniteTimeSpan, null, variables));
+    }
+
+    // Windows can't start npm's .cmd/.bat shims directly.
+    private static (string FileName, IReadOnlyList<string> Arguments) Launcher(string executable, IReadOnlyList<string> arguments) =>
+        OperatingSystem.IsWindows() &&
+        (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
+         executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            ? ("cmd.exe", ["/c", executable, .. arguments])
+            : (executable, arguments);
+
+    // A neutral folder keeps the CLI from picking up project files (e.g. CLAUDE.md) from the app's folder. A session's
+    // own folder is neutral too, and it is what keeps the CLI's stored sessions apart from the user's projects.
+    private static string Folder(string? workingDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(workingDirectory))
+            return Path.GetTempPath();
+
+        Directory.CreateDirectory(workingDirectory);
+        return workingDirectory;
     }
 
     private string NotFoundMessage() =>
