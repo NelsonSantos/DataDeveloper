@@ -70,6 +70,17 @@ RUN_DB_INTEGRATION_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.c
 
 - Any new tool must keep the same rules: read-only, no SQL or SQL fragment as an argument, names checked against the catalog and no row data in the answer.
 
+### Codex CLI
+
+The Codex provider talks to `codex app-server`. Its protocol, restrictions and tool check are covered by the regular tests under `DataDeveloper.Tests/Ai/CodexAiProviderTests.cs`, with a scripted app server. To run the installed `codex` instead, which needs no sign-in because the tests use a stand-in model server on the loopback:
+
+```bash
+RUN_CODEX_CLI_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.csproj --filter "FullyQualifiedName~CodexCliIntegrationTests"
+```
+
+- They check the tools the installed version offers the model and run a conversation that is created, resumed and deleted. Each test uses its own temporary Codex folder, so your own `~/.codex` is never read.
+- Run them after updating Codex: if a new version offers a tool the app does not accept, the check fails and the app refuses Codex until the list in `CodexToolInventory` is reviewed.
+
 ### SSH tunnel
 
 The compose file also builds and starts an SSH server (`datadeveloper-integration-ssh`, published only on `127.0.0.1:2222`, user `tunnel`). The first start downloads the Alpine base image and the OpenSSH package. To start only what the tunnel tests need, besides the databases:

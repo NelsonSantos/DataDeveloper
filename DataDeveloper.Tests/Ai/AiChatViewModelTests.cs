@@ -817,10 +817,13 @@ public class AiChatViewModelTests : IDisposable
         var menu = Assert.IsType<Avalonia.Controls.MenuFlyout>(button.Flyout);
         var labels = menu.Items.OfType<Avalonia.Controls.MenuItem>().Select(i => i.Header as string).ToList();
 
+        // Claude and Codex are both offered, so each group is named.
+        Assert.Equal("Claude Code", labels[0]);
         Assert.Contains("CLI default", labels);
-        Assert.Contains("Other model...", labels);
+        Assert.Contains("Other Claude Code model...", labels);
         foreach (var option in viewModel.ModelOptions)
             Assert.Contains(option.Label, labels);
+        Assert.Contains(labels, label => label?.StartsWith("Codex", StringComparison.Ordinal) == true);
     }
 
     private sealed class ScriptedRunner : ICliProcessRunner

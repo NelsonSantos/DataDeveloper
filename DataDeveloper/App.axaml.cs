@@ -109,10 +109,12 @@ public partial class App : Application
         // Only listens once a chat asks for tools.
         services.AddSingleton<AiToolServer>();
         services.AddSingleton<ICliProcessRunner, CliProcessRunner>();
-        // Each connection gets its own folder under ai-sessions, where the CLI keeps that connection's chats.
+        // Each connection gets its own folder under ai-sessions, where the CLI keeps that connection's chats. Codex
+        // also gets a config folder of the app's own, so the user's Codex settings never reach the chat.
         services.AddSingleton(provider => new AiProviderFactoryService(
             provider.GetRequiredService<ICliProcessRunner>(),
-            System.IO.Path.Combine(AppDataFileService.AppDataDirectory, "ai-sessions")));
+            System.IO.Path.Combine(AppDataFileService.AppDataDirectory, "ai-sessions"),
+            System.IO.Path.Combine(AppDataFileService.AppDataDirectory, "codex")));
         services.AddSingleton<IAiSettingsRepository, SqliteAiSettingsRepository>();
         services.AddSingleton<IAiChatHistoryRepository, SqliteAiChatHistoryRepository>();
         services.AddSingleton<IAiConnectionCleanup, AiConnectionCleanup>();
