@@ -42,7 +42,7 @@ public class AiProviderContractTests : IDisposable
         Assert.True(capabilities.ReportsUsage);
         Assert.True(capabilities.ReportsRateLimits);
         Assert.Equal("https://claude.ai/settings/usage", capabilities.UsagePage!.AbsoluteUri);
-        Assert.False(capabilities.SupportsAppTools);
+        Assert.True(capabilities.SupportsAppTools);
     }
 
     [Fact]

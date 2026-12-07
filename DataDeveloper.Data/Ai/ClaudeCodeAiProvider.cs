@@ -1,10 +1,11 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace DataDeveloper.Data.Ai;
 
 /// <summary>
-/// Claude Code CLI in print mode (`claude -p`). Tools are disabled so the assistant can only answer in text,
-/// never read files or run commands on the user's machine.
+/// Claude Code CLI in print mode (`claude -p`). Its own tools are disabled so the assistant can never read files or run
+/// commands on the user's machine; the only tools it may get are the app's, through the app's MCP server.
 /// </summary>
 public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
 {
@@ -39,7 +40,8 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
         Sessions = AiSessionSupport.AppAssignedId,
         ReportsUsage = true,
         ReportsRateLimits = true,
-        UsagePage = new Uri("https://claude.ai/settings/usage")
+        UsagePage = new Uri("https://claude.ai/settings/usage"),
+        SupportsAppTools = true
     };
 
     public override AiProviderType ProviderType => AiProviderType.ClaudeCode;
@@ -49,6 +51,7 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
     protected override IReadOnlyList<string>? LoginArguments => ["auth", "login", "--claudeai"];
 
     // The restrictions are command line flags of every call, and the CLI refuses to run with a flag it does not know.
+    // Every call also checks the tools the CLI reports before the model runs (see CreateOutputWatcher).
     protected override Task<AiLockdownStatus> VerifyLockdownAsync(string executable, CancellationToken cancellationToken) =>
         Task.FromResult(AiLockdownStatus.Confirmed);
 
@@ -58,7 +61,7 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
     protected override bool IsSessionInUse(AiChatResponse response) =>
         response.ErrorMessage?.Contains("already in use", StringComparison.OrdinalIgnoreCase) == true;
 
-    protected override IReadOnlyList<string> BuildArguments(AiChatRequest request, AiSessionMode mode)
+    protected override IReadOnlyList<string> BuildArguments(AiChatRequest request, AiSessionMode mode, string? toolConfigFile)
     {
         var arguments = new List<string>
         {
@@ -67,9 +70,20 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
             "--verbose",
             "--tools", "",
             // --tools covers only the built-in tools: without this the user's own MCP servers are loaded into the chat.
-            "--strict-mcp-config",
-            "--disable-slash-commands"
+            "--strict-mcp-config"
         };
+
+        if (request.Tools is { } tools && toolConfigFile is not null)
+        {
+            // Both options take several values, so each is followed by another option to end its list.
+            arguments.Add("--mcp-config");
+            arguments.Add(toolConfigFile);
+            // Without this the CLI, which cannot ask for permission in print mode, refuses every call to the tools.
+            arguments.Add("--allowedTools");
+            arguments.Add(string.Join(",", ToolNames(tools)));
+        }
+
+        arguments.Add("--disable-slash-commands");
 
         switch (mode)
         {
@@ -132,10 +146,83 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
         }
     }
 
-    protected override AiChatResponse ParseOutput(string standardOutput)
+    protected override string? BuildToolConfiguration(AiToolAccess tools) =>
+        new JsonObject
+        {
+            ["mcpServers"] = new JsonObject
+            {
+                [tools.ServerName] = new JsonObject
+                {
+                    ["type"] = "http",
+                    ["url"] = tools.Endpoint.ToString(),
+                    ["headers"] = new JsonObject { ["Authorization"] = "Bearer " + tools.BearerToken }
+                }
+            }
+        }.ToJsonString();
+
+    /// <summary>The names the CLI gives the app's tools: <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.</summary>
+    private static IEnumerable<string> ToolNames(AiToolAccess tools) =>
+        tools.AllowedTools.Select(tool => $"mcp__{tools.ServerName}__{tool}");
+
+    // The first event lists the tools the model will be offered; anything unexpected stops the CLI before the model runs.
+    protected override Func<string, bool>? CreateOutputWatcher(AiChatRequest request) =>
+        line => ReadInitEvent(line) is not { } init || CheckOfferedTools(init, request.Tools) is null;
+
+    private static JsonElement? ReadInitEvent(string line)
+    {
+        if (!line.StartsWith('{') || !line.Contains("\"init\"", StringComparison.Ordinal))
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object && ReadString(root, "type") == "system" && ReadString(root, "subtype") == "init"
+                ? root.Clone()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Why the tools and MCP servers the CLI reports are not acceptable, or null when they are: only the app's tools, and
+    /// only from the app's server, may be offered. Fewer is fine (the server may not have answered).
+    /// </summary>
+    private static string? CheckOfferedTools(JsonElement init, AiToolAccess? access)
+    {
+        if (!init.TryGetProperty("tools", out var tools) || tools.ValueKind != JsonValueKind.Array)
+            return "the tools offered to the model could not be read";
+
+        var allowedTools = access is null ? [] : ToolNames(access).ToHashSet(StringComparer.Ordinal);
+        var unexpectedTools = tools.EnumerateArray()
+            .Select(tool => tool.ValueKind == JsonValueKind.String ? tool.GetString() ?? string.Empty : tool.ToString())
+            .Where(tool => !allowedTools.Contains(tool))
+            .ToList();
+
+        var unexpectedServers = new List<string>();
+        if (init.TryGetProperty("mcp_servers", out var servers) && servers.ValueKind == JsonValueKind.Array)
+        {
+            unexpectedServers = servers.EnumerateArray()
+                .Select(server => server.ValueKind == JsonValueKind.Object ? ReadString(server, "name") ?? string.Empty : server.ToString())
+                .Where(server => access is null || !string.Equals(server, access.ServerName, StringComparison.Ordinal))
+                .ToList();
+        }
+
+        if (unexpectedTools.Count == 0 && unexpectedServers.Count == 0)
+            return null;
+
+        var offered = unexpectedTools.Concat(unexpectedServers.Select(server => $"server {server}")).Take(10);
+        return $"it offered the model tools the app did not allow ({string.Join(", ", offered)})";
+    }
+
+    protected override AiChatResponse ParseOutput(AiChatRequest request, string standardOutput)
     {
         // stream-json prints one JSON event per line; a single JSON object (the older `json` format) is the same with one line.
         JsonElement? resultEvent = null;
+        JsonElement? initEvent = null;
         var rateLimits = new Dictionary<string, AiRateLimit>(StringComparer.OrdinalIgnoreCase);
         var parsedAnyJson = false;
 
@@ -158,6 +245,10 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
                     if (ReadRateLimit(root) is { } limit)
                         rateLimits[limit.WindowType ?? string.Empty] = limit;
                 }
+                else if (type == "system" && ReadString(root, "subtype") == "init")
+                {
+                    initEvent ??= root;
+                }
                 else if (type == "result" || (type is null && root.TryGetProperty("result", out _)))
                 {
                     resultEvent = root;
@@ -171,6 +262,9 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
 
         var limits = rateLimits.Count > 0 ? rateLimits.Values.ToList() : null;
 
+        if (initEvent is { } init && CheckOfferedTools(init, request.Tools) is { } problem)
+            return AiChatResponse.Fail($"The answer was refused because {problem}.", limits);
+
         if (resultEvent is { } root1)
         {
             var result = ReadString(root1, "result");
@@ -182,17 +276,18 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
             if (isError)
                 return AiChatResponse.Fail(string.IsNullOrWhiteSpace(result) ? "Claude Code reported an error." : result.Trim(), limits);
 
+            // Without the first event there is no telling which tools the model had.
+            if (result is not null && initEvent is null)
+                return AiChatResponse.Fail("The answer was refused because the tools offered to the model could not be checked.", limits);
+
             if (result is not null)
                 return AiChatResponse.Ok(result.Trim(), ReadUsage(root1), limits);
         }
 
-        if (parsedAnyJson)
-            return AiChatResponse.Fail("Claude Code returned an answer in a format this app does not understand.", limits);
-
-        var raw = standardOutput.Trim();
-        return raw.Length > 0
-            ? AiChatResponse.Ok(raw)
-            : AiChatResponse.Fail("Claude Code returned an empty answer.");
+        // Plain text is not what the app asked for, and it would not say which tools the model had.
+        return standardOutput.Trim().Length == 0 && !parsedAnyJson
+            ? AiChatResponse.Fail("Claude Code returned an empty answer.", limits)
+            : AiChatResponse.Fail("Claude Code returned an answer in a format this app does not understand.", limits);
     }
 
     private static string? ReadString(JsonElement element, string name) =>

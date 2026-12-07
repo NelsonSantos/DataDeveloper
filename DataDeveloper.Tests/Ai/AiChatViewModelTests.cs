@@ -828,7 +828,9 @@ public class AiChatViewModelTests : IDisposable
         private readonly Queue<CliProcessResult> _answers = new();
         public List<CliProcessRequest> Requests { get; } = [];
 
-        public void Answer(string json, int exitCode = 0) => _answers.Enqueue(new CliProcessResult(true, exitCode, json, string.Empty, false));
+        // The real CLI always starts with the event that lists the tools offered to the model.
+        public void Answer(string json, int exitCode = 0) => _answers.Enqueue(new CliProcessResult(
+            true, exitCode, json.Contains("\"init\"") ? json : ClaudeCodeAiProviderTests.Init + "\n" + json, string.Empty, false));
 
         public Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default)
         {

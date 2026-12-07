@@ -77,7 +77,14 @@ public sealed partial class AiSqlContextBuilder
     /// The system prompt that does not depend on the message: the dialect, the rules and the list of object names. It only
     /// changes when the schema does, so the CLI can keep reading it from its cache on every call.
     /// </summary>
-    public async Task<string> BuildStableSystemPromptAsync(CancellationToken cancellationToken = default)
+    /// <param name="withTools">
+    /// True when the model can read the structure itself with the app's tools; otherwise it only knows the structures the
+    /// conversation describes.
+    /// </param>
+    public async Task<string> BuildStableSystemPromptAsync(CancellationToken cancellationToken = default) =>
+        await BuildStableSystemPromptAsync(withTools: false, cancellationToken);
+
+    public async Task<string> BuildStableSystemPromptAsync(bool withTools, CancellationToken cancellationToken = default)
     {
         var builder = new StringBuilder();
         // First on purpose: names such as "teste" or "clientes" otherwise pull the answer into their language.
@@ -85,9 +92,17 @@ public sealed partial class AiSqlContextBuilder
         builder.AppendLine();
         builder.AppendLine($"You are an assistant inside Data Developer, a SQL client. The connected database is {DatabaseName(_databaseType)}; write SQL in that dialect.");
         builder.AppendLine("Be concise. Put every SQL script in a ```sql fenced block.");
-        builder.AppendLine("Use only the objects and columns listed below; if you need something that is not listed, say so instead of guessing.");
-        builder.AppendLine("Columns are known only for objects described under \"Structure of the objects relevant to this message\" in the conversation. If the request needs the columns of a table that was never described, do not guess them: ask which tables to use and tell the user to mention their names or add them with + > Tables / Views.");
-        builder.AppendLine("You cannot run anything: the user reviews and runs scripts themselves.");
+        if (withTools)
+        {
+            builder.AppendLine($"Use only objects and columns that exist; never guess a name. The tools {AiToolNames.DescribeTable} and {AiToolNames.ListTables} read the structure of the database: before writing SQL that uses a table or view whose columns the conversation does not describe, call {AiToolNames.DescribeTable} for it, and use {AiToolNames.ListTables} to find an object that is not listed below.");
+            builder.AppendLine("The tools return names, columns and keys only: you cannot read data or run anything. The user reviews and runs scripts themselves.");
+        }
+        else
+        {
+            builder.AppendLine("Use only the objects and columns listed below; if you need something that is not listed, say so instead of guessing.");
+            builder.AppendLine("Columns are known only for objects described under \"Structure of the objects relevant to this message\" in the conversation. If the request needs the columns of a table that was never described, do not guess them: ask which tables to use and tell the user to mention their names or add them with + > Tables / Views.");
+            builder.AppendLine("You cannot run anything: the user reviews and runs scripts themselves.");
+        }
 
         IReadOnlyList<DbObjectRef> objects;
         try

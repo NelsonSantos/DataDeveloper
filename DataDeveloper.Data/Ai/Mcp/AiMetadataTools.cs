@@ -14,8 +14,8 @@ namespace DataDeveloper.Data.Ai.Mcp;
 /// </summary>
 public sealed class AiMetadataTools
 {
-    public const string ListTablesName = "list_tables";
-    public const string DescribeTableName = "describe_table";
+    public const string ListTablesName = AiToolNames.ListTables;
+    public const string DescribeTableName = AiToolNames.DescribeTable;
     public const int PageSize = 200;
     public const int MaxColumns = 500;
 

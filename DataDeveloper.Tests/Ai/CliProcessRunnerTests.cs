@@ -51,4 +51,39 @@ public class CliProcessRunnerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             _runner.RunAsync(new CliProcessRequest("/bin/sh", ["-c", "sleep 30"], null, null, TimeSpan.FromSeconds(60)), cancellation.Token));
     }
+
+    [Fact]
+    public async Task RunAsync_StopsAtOnceWhenTheWatcherRefusesALine()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var seen = new List<string>();
+        var started = DateTime.UtcNow;
+        var result = await _runner.RunAsync(new CliProcessRequest(
+            "/bin/sh", ["-c", "echo first; echo stop; sleep 30; echo never"], null, null, TimeSpan.FromSeconds(20),
+            line => { seen.Add(line); return line != "stop"; }));
+
+        Assert.True(result.Stopped);
+        Assert.False(result.TimedOut);
+        Assert.Equal(["first", "stop"], seen);
+        Assert.Equal("first\nstop\n", result.StandardOutput);
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
+    public async Task RunAsync_AWatcherThatAcceptsEverythingChangesNothing()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var seen = new List<string>();
+        var result = await _runner.RunAsync(new CliProcessRequest(
+            "/bin/sh", ["-c", "printf 'a\\r\\nb'"], null, null, TimeSpan.FromSeconds(10), line => { seen.Add(line); return true; }));
+
+        Assert.False(result.Stopped);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("a\r\nb", result.StandardOutput);
+        Assert.Equal(["a", "b"], seen);
+    }
 }

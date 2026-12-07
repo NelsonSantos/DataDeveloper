@@ -166,7 +166,8 @@ public abstract class CliAiProviderBase : IAiProvider
         string? standardInput,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        string? workingDirectory = null)
+        string? workingDirectory = null,
+        Func<string, bool>? continueAfterLine = null)
     {
         var fileName = executable;
         var processArguments = arguments;
@@ -190,7 +191,7 @@ public abstract class CliAiProviderBase : IAiProvider
         }
 
         return _runner.RunAsync(
-            new CliProcessRequest(fileName, processArguments, standardInput, folder, timeout),
+            new CliProcessRequest(fileName, processArguments, standardInput, folder, timeout, continueAfterLine),
             cancellationToken);
     }
 
