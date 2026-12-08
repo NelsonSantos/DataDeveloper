@@ -24,6 +24,8 @@ public sealed class CodexAiProvider : CliAiProviderBase
     private const string CheckProviderName = "datadeveloper_check";
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ForgetTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ListModelsTimeout = TimeSpan.FromSeconds(30);
+    private const int MaxModelPages = 5;
     private static readonly ConcurrentDictionary<string, bool> CheckedVersions = new(StringComparer.Ordinal);
 
     /// <summary>Features that give the agent tools or run code of their own; all of them are turned off.</summary>
@@ -45,12 +47,14 @@ public sealed class CodexAiProvider : CliAiProviderBase
     }
 
     /// <summary>
-    /// Codex has no fixed list of models: which ones an account may use changes with the plan, so the chat offers the
-    /// CLI's default and lets the user type a model id.
+    /// Codex has no fixed list of models: which ones an account may use changes with the plan, so they are read from the
+    /// app server (<see cref="ListModelsAsync"/>). Until then the chat offers the CLI's default and lets the user type a
+    /// model id.
     /// </summary>
     public static AiProviderCapabilities ProviderCapabilities { get; } = new()
     {
         CommandName = "codex",
+        ListsModels = true,
         ModelIdExample = "gpt-5.6-luna",
         SupportsSignIn = true,
         Sessions = AiSessionSupport.ProviderAssignedId,
@@ -332,6 +336,81 @@ public sealed class CodexAiProvider : CliAiProviderBase
         AiSessionMode.Create => AiTranscriptFormatter.Format(request with { Prompt = request.FreshPrompt ?? request.Prompt }),
         _ => AiTranscriptFormatter.Format(request)
     };
+
+    /// <summary>
+    /// The models the signed-in account may use, from <c>model/list</c>. Nothing is sent to a model. Null without the
+    /// app's Codex folder or a sign-in (Codex then lists only a fallback model), or when the list can't be read.
+    /// </summary>
+    public override async Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default)
+    {
+        if (_home is null || Locate() is not { } executable)
+            return null;
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(ListModelsTimeout);
+            await using var process = StartInteractive(executable, BuildArguments(null));
+            var client = new CodexAppServerClient(process);
+            await client.InitializeAsync(limit.Token);
+
+            var account = await client.RequestAsync("account/read", new JsonObject(), limit.Token);
+            if (account?["account"] is not JsonObject)
+                return null;
+
+            var options = new List<AiModelOption>();
+            string? cursor = null;
+            for (var page = 0; page < MaxModelPages; page++)
+            {
+                var parameters = new JsonObject();
+                if (cursor is not null)
+                    parameters["cursor"] = cursor;
+
+                var result = await client.RequestAsync("model/list", parameters, limit.Token) as JsonObject;
+                foreach (var option in ReadModels(result))
+                {
+                    if (!options.Any(known => known.Id.Equals(option.Id, StringComparison.OrdinalIgnoreCase)))
+                        options.Add(option);
+                }
+
+                cursor = result?["nextCursor"] is JsonValue next && next.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
+                if (cursor is null)
+                    break;
+            }
+
+            return options.Count > 0 ? options : null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The models of one <c>model/list</c> page, without those Codex hides from its own picker.</summary>
+    internal static IReadOnlyList<AiModelOption> ReadModels(JsonObject? page)
+    {
+        if (page?["data"] is not JsonArray data)
+            return [];
+
+        var options = new List<AiModelOption>();
+        foreach (var model in data.OfType<JsonObject>())
+        {
+            if (model["hidden"] is JsonValue hidden && hidden.TryGetValue<bool>(out var isHidden) && isHidden)
+                continue;
+
+            var id = Text(model["model"]) ?? Text(model["id"]);
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+
+            var label = Text(model["displayName"]);
+            options.Add(new AiModelOption(id, string.IsNullOrWhiteSpace(label) ? id : label, Description: Text(model["description"])));
+        }
+
+        return options;
+    }
+
+    private static string? Text(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
 
     /// <summary>Deletes the thread from the app's Codex folder in the background; a failure only leaves it there.</summary>
     public override void ForgetSession(AiSession session) => _ = ForgetSessionAsync(session);

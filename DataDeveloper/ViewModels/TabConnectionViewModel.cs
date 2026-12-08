@@ -643,7 +643,8 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
             ServiceProvider.GetRequiredService<IAiChatHistoryRepository>(),
             contextBuilder,
             ServiceProvider.GetService<AiToolServer>(),
-            new AiMetadataTools(schemaSource))
+            new AiMetadataTools(schemaSource),
+            ServiceProvider.GetService<AiModelCatalog>())
         {
             CurrentQueryProvider = selectionOnly =>
             {

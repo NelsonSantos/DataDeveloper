@@ -1,7 +1,8 @@
 namespace DataDeveloper.Data.Ai;
 
 /// <summary>A model the picker offers: the id sent to the provider and the name shown to the user.</summary>
-public sealed record AiModelOption(string Id, string Label, bool IsAlias = false);
+/// <param name="Description">What the vendor says about the model, when it says something.</param>
+public sealed record AiModelOption(string Id, string Label, bool IsAlias = false, string? Description = null);
 
 /// <summary>Whether a provider keeps conversations between calls, and who names them.</summary>
 public enum AiSessionSupport
@@ -22,7 +23,11 @@ public sealed record AiProviderCapabilities
     /// <summary>Name of the command line tool, as looked up when no path is configured.</summary>
     public required string CommandName { get; init; }
 
+    /// <summary>The models offered when the CLI's own list can't be read (see <see cref="ListsModels"/>).</summary>
     public IReadOnlyList<AiModelOption> Models { get; init; } = [];
+
+    /// <summary>The CLI can list the models of the signed-in account (<see cref="IAiProvider.ListModelsAsync"/>).</summary>
+    public bool ListsModels { get; init; }
 
     /// <summary>The model a chat starts with when nothing else chose one; null leaves it to the provider.</summary>
     public string? DefaultModel { get; init; }

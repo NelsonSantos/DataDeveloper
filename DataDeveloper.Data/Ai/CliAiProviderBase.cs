@@ -44,6 +44,9 @@ public abstract class CliAiProviderBase : IAiProvider
     /// <summary>True when the failure means a session with the id to create already exists.</summary>
     protected virtual bool IsSessionInUse(AiChatResponse response) => false;
 
+    public virtual Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AiModelOption>?>(null);
+
     public virtual void ForgetSession(AiSession session)
     {
     }
