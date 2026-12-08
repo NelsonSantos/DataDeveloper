@@ -44,6 +44,9 @@ public sealed record AiProviderCapabilities
     /// <summary>Answers carry the state of the account's usage windows (<see cref="AiChatResponse.RateLimits"/>).</summary>
     public bool ReportsRateLimits { get; init; }
 
+    /// <summary>The account's usage windows can be read without sending a message (<see cref="IAiProvider.ReadRateLimitsAsync"/>).</summary>
+    public bool ReadsRateLimits { get; init; }
+
     /// <summary>The vendor's page that shows the account's usage, when there is one.</summary>
     public Uri? UsagePage { get; init; }
 

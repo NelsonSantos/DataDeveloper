@@ -42,8 +42,9 @@ public class AiProviderChoiceTests : IDisposable
         Directory.Delete(_folder, recursive: true);
     }
 
-    private AiChatViewModel CreateViewModel() =>
-        new(_connection, _factory, _settings, _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+    private AiChatViewModel CreateViewModel(AiRateLimitMonitor? monitor = null) =>
+        new(_connection, _factory, _settings, _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite),
+            rateLimitMonitor: monitor);
 
     // History
 
@@ -304,6 +305,58 @@ public class AiProviderChoiceTests : IDisposable
         Assert.Empty(providers[1].Items);
     }
 
+    // Usage windows read without a message
+
+    private static readonly DateTime FiveHourReset = new(2026, 12, 8, 20, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task Usage_ShowsTheWindowsReadFromTheCliBeforeTheFirstAnswer()
+    {
+        _factory.ClaudeLimits =
+        [
+            new AiRateLimit("allowed", FiveHourReset, "five_hour", UsedPercent: 20),
+            new AiRateLimit("allowed", null, "seven_day", UsedPercent: 5)
+        ];
+        var monitor = new AiRateLimitMonitor(_factory, _settings.Load);
+        await monitor.RefreshAsync(AiProviderType.ClaudeCode);
+
+        var viewModel = CreateViewModel(monitor);
+
+        Assert.Equal(["Session (5h)", "Weekly"], viewModel.UsageLimits.Select(limit => limit.Label));
+        Assert.StartsWith("20% used", viewModel.UsageLimits[0].Detail, StringComparison.Ordinal);
+        Assert.Equal("5% used", viewModel.UsageLimits[1].Detail);
+        Assert.Empty(new AiRateLimitMonitor(_factory, _settings.Load).GetRateLimits(AiProviderType.ClaudeCode));
+    }
+
+    [Fact]
+    public async Task Usage_IsReadAgainAfterAnAnswerAndKeepsTheShareTheAnswerDoesNotGive()
+    {
+        _factory.ClaudeLimits = [new AiRateLimit("allowed", FiveHourReset, "five_hour", UsedPercent: 20)];
+        var monitor = new AiRateLimitMonitor(_factory, _settings.Load);
+        await monitor.RefreshAsync(AiProviderType.ClaudeCode);
+        var viewModel = CreateViewModel(monitor);
+
+        // The next read fails, so the share comes from the earlier read and the rest from the answer.
+        _factory.ClaudeLimits = null;
+        _factory.Runner.Answer(AnswerWithLimits);
+        await viewModel.AskAsync("hello");
+        await monitor.RefreshAsync(AiProviderType.ClaudeCode);
+
+        Assert.Equal(2, _factory.ClaudeLimitReads);
+        Assert.StartsWith("20% used", viewModel.UsageLimits.Single(limit => limit.Label == "Session (5h)").Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Usage_IsNotReadForAProviderThatCantReadIt()
+    {
+        var monitor = new AiRateLimitMonitor(_factory, _settings.Load);
+
+        await monitor.RefreshAsync(Other);
+
+        Assert.Empty(monitor.GetRateLimits(Other));
+        Assert.Equal(0, _factory.Fake.LimitReads);
+    }
+
     // Typing a model
 
     [Fact]
@@ -455,6 +508,16 @@ public class AiProviderChoiceTests : IDisposable
         public FakeProvider Fake { get; } = new();
         public List<Guid> ClaudeForgotten { get; } = [];
 
+        /// <summary>What reading Claude's usage windows returns; null stands for a failed read.</summary>
+        public IReadOnlyList<AiRateLimit>? ClaudeLimits { get; set; }
+        public int ClaudeLimitReads { get; private set; }
+
+        private IReadOnlyList<AiRateLimit>? ReadClaudeLimits()
+        {
+            ClaudeLimitReads++;
+            return ClaudeLimits;
+        }
+
         public override IReadOnlyList<AiProviderInfo> SupportedProviders { get; } =
         [
             new(AiProviderType.ClaudeCode, ClaudeCodeAiProvider.Name, ClaudeCodeAiProvider.ProviderCapabilities),
@@ -464,7 +527,7 @@ public class AiProviderChoiceTests : IDisposable
         public override IAiProvider Create(AiProviderSettings settings)
         {
             if (settings.ProviderType != Other)
-                return new RecordingClaude(new ClaudeCodeAiProvider(Runner, settings), ClaudeForgotten);
+                return new RecordingClaude(new ClaudeCodeAiProvider(Runner, settings), ClaudeForgotten, ReadClaudeLimits);
 
             Fake.Model = settings.Model;
             return Fake;
@@ -472,8 +535,11 @@ public class AiProviderChoiceTests : IDisposable
     }
 
     // Claude itself, noting which sessions it was asked to forget.
-    private sealed class RecordingClaude(IAiProvider inner, List<Guid> forgotten) : IAiProvider
+    private sealed class RecordingClaude(IAiProvider inner, List<Guid> forgotten, Func<IReadOnlyList<AiRateLimit>?> readLimits) : IAiProvider
     {
+        public Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(readLimits());
+
         public AiProviderType ProviderType => inner.ProviderType;
         public string DisplayName => inner.DisplayName;
         public AiProviderCapabilities Capabilities => inner.Capabilities;
@@ -507,6 +573,14 @@ public class AiProviderChoiceTests : IDisposable
 
         public Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(Listed);
+
+        public int LimitReads { get; private set; }
+
+        public Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default)
+        {
+            LimitReads++;
+            return Task.FromResult<IReadOnlyList<AiRateLimit>?>([new AiRateLimit("allowed", null, "five_hour", UsedPercent: 1)]);
+        }
 
         public List<AiSession> Forgotten { get; } = [];
         public List<(string? Model, AiChatRequest Request)> Requests { get; } = [];

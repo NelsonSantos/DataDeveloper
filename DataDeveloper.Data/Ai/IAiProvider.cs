@@ -23,6 +23,13 @@ public interface IAiProvider
     Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AiModelOption>?>(null);
 
+    /// <summary>
+    /// The state of the account's usage windows, read without sending anything to a model; null when the provider
+    /// can't read them or the read failed, in which case they are known only from the answers.
+    /// </summary>
+    Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AiRateLimit>?>(null);
+
     /// <summary>Removes what the provider stored for a conversation; no-op when there is none.</summary>
     void ForgetSession(AiSession session)
     {

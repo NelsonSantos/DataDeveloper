@@ -50,6 +50,7 @@ public partial class AiChatViewModel : ViewModelBase
     private readonly Dictionary<AiProviderType, Dictionary<string, AiRateLimit>> _rateLimits = [];
     private FailedTurn? _failedTurn;
     private readonly AiModelCatalog? _modelCatalog;
+    private readonly AiRateLimitMonitor? _rateLimitMonitor;
 
     public AiChatViewModel(
         IConnectionSettings connection,
@@ -59,7 +60,8 @@ public partial class AiChatViewModel : ViewModelBase
         AiSqlContextBuilder contextBuilder,
         AiToolServer? toolServer = null,
         AiMetadataTools? metadataTools = null,
-        AiModelCatalog? modelCatalog = null)
+        AiModelCatalog? modelCatalog = null,
+        AiRateLimitMonitor? rateLimitMonitor = null)
     {
         _connection = connection;
         _providerFactory = providerFactory;
@@ -69,6 +71,7 @@ public partial class AiChatViewModel : ViewModelBase
         _toolServer = toolServer;
         _metadataTools = metadataTools;
         _modelCatalog = modelCatalog;
+        _rateLimitMonitor = rateLimitMonitor;
         _providerType = NewChatProvider();
         _customModelProvider = _providerType;
 
@@ -102,6 +105,7 @@ public partial class AiChatViewModel : ViewModelBase
         this.WhenAnyValue(vm => vm.ProviderType).Skip(1).Subscribe(providerType =>
         {
             CustomModelProvider = providerType;
+            RefreshRateLimits();
             foreach (var name in new[]
                      {
                          nameof(Provider), nameof(ModelOptions), nameof(ModelLabel), nameof(ModelButtonText), nameof(UsagePage),
@@ -118,19 +122,72 @@ public partial class AiChatViewModel : ViewModelBase
 
         if (modelCatalog is not null)
         {
-            // The catalog lives as long as the app; a weak reference lets a closed chat go.
-            var chat = new WeakReference<AiChatViewModel>(this);
-            Action<AiProviderType>? onModelsChanged = null;
-            onModelsChanged = providerType =>
-            {
-                if (chat.TryGetTarget(out var target))
-                    RxSchedulers.MainThreadScheduler.Schedule(() => target.OnModelsChanged(providerType));
-                else
-                    modelCatalog.ModelsChanged -= onModelsChanged;
-            };
-            modelCatalog.ModelsChanged += onModelsChanged;
+            SubscribeWeakly(handler => modelCatalog.ModelsChanged += handler, handler => modelCatalog.ModelsChanged -= handler,
+                (chat, providerType) => chat.OnModelsChanged(providerType));
             RefreshModels();
         }
+
+        if (rateLimitMonitor is not null)
+        {
+            SubscribeWeakly(handler => rateLimitMonitor.RateLimitsChanged += handler, handler => rateLimitMonitor.RateLimitsChanged -= handler,
+                (chat, providerType) => chat.ApplyReadRateLimits(providerType));
+            foreach (var provider in Providers)
+                ApplyReadRateLimits(provider.ProviderType);
+            RefreshRateLimits();
+        }
+    }
+
+    // The catalog and the monitor live as long as the app; a weak reference lets a closed chat go. Their events may
+    // come from any thread, so they are handled on the UI thread.
+    private void SubscribeWeakly(
+        Action<Action<AiProviderType>> subscribe,
+        Action<Action<AiProviderType>> unsubscribe,
+        Action<AiChatViewModel, AiProviderType> handle)
+    {
+        var chat = new WeakReference<AiChatViewModel>(this);
+        Action<AiProviderType>? handler = null;
+        handler = providerType =>
+        {
+            if (chat.TryGetTarget(out var target))
+                RxSchedulers.MainThreadScheduler.Schedule(() => handle(target, providerType));
+            else
+                unsubscribe(handler!);
+        };
+        subscribe(handler);
+    }
+
+    /// <summary>
+    /// Reads the account's usage windows of the chat's provider again when the ones kept are old (or always, with
+    /// <paramref name="force"/>); the usage updates when they arrive.
+    /// </summary>
+    public void RefreshRateLimits(bool force = false)
+    {
+        if (_rateLimitMonitor is not null)
+            _ = _rateLimitMonitor.RefreshAsync(ProviderType, force);
+    }
+
+    // The windows read from the CLI replace those known from answers. Whether extra usage is being used comes only
+    // with answers, so it is kept while the window is the same one.
+    private void ApplyReadRateLimits(AiProviderType providerType)
+    {
+        if (_rateLimitMonitor is null)
+            return;
+
+        var read = _rateLimitMonitor.GetRateLimits(providerType);
+        if (read.Count == 0)
+            return;
+
+        var known = RateLimitsOf(providerType);
+        foreach (var limit in read)
+        {
+            var window = limit.WindowType ?? string.Empty;
+            known[window] = known.TryGetValue(window, out var previous) && previous.IsUsingOverage && previous.ResetsAtUtc == limit.ResetsAtUtc
+                ? limit with { IsUsingOverage = true }
+                : limit;
+        }
+
+        if (providerType == ProviderType)
+            RefreshUsage();
     }
 
     /// <summary>Raised on the UI thread when a provider's list of models changed, so the model menu can be rebuilt.</summary>
@@ -810,12 +867,20 @@ public partial class AiChatViewModel : ViewModelBase
 
         if (response.RateLimits is { Count: > 0 } limits)
         {
+            // An answer may not say how much of a window is used; the share last read stays until it is read again.
             var known = CurrentRateLimits;
             foreach (var limit in limits)
-                known[limit.WindowType ?? string.Empty] = limit;
+            {
+                var window = limit.WindowType ?? string.Empty;
+                known[window] = limit.UsedPercent is null && known.TryGetValue(window, out var previous) && previous.UsedPercent is { } used
+                    ? limit with { UsedPercent = used }
+                    : limit;
+            }
         }
 
         RefreshUsage();
+        // The answer used part of the account's windows.
+        RefreshRateLimits(force: true);
     }
 
     private void RefreshUsage()
@@ -854,14 +919,13 @@ public partial class AiChatViewModel : ViewModelBase
         UsageNeedsAttention = ContextFraction >= ContextWarningFraction || UsageLimits.Any(l => l.IsWarning);
     }
 
-    private Dictionary<string, AiRateLimit> CurrentRateLimits
+    private Dictionary<string, AiRateLimit> CurrentRateLimits => RateLimitsOf(ProviderType);
+
+    private Dictionary<string, AiRateLimit> RateLimitsOf(AiProviderType providerType)
     {
-        get
-        {
-            if (!_rateLimits.TryGetValue(ProviderType, out var limits))
-                _rateLimits[ProviderType] = limits = new Dictionary<string, AiRateLimit>(StringComparer.OrdinalIgnoreCase);
-            return limits;
-        }
+        if (!_rateLimits.TryGetValue(providerType, out var limits))
+            _rateLimits[providerType] = limits = new Dictionary<string, AiRateLimit>(StringComparer.OrdinalIgnoreCase);
+        return limits;
     }
 
     private void AddLimitRow(Dictionary<string, AiRateLimit> limits, string windowType, DateTime now)

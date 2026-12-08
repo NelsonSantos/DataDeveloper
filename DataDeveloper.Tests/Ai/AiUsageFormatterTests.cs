@@ -54,6 +54,27 @@ public class AiUsageFormatterTests
         Assert.StartsWith("Session (5h): within the limit \u00B7 resets ", text);
     }
 
+    // The space before AM/PM differs between ICU and Windows, so the time is compared without spaces.
+    [Theory]
+    [InlineData("en-US", 0, "2:30PM")]
+    [InlineData("en-US", 2, "Thu2:30PM")]
+    [InlineData("pt-BR", 0, "14:30")]
+    [InlineData("pt-BR", 2, "14:30")]
+    public void DescribeReset_ShowsTheWholeTimeWithTheDayWhenItIsNotToday(string culture, int days, string expected)
+    {
+        var info = new System.Globalization.CultureInfo(culture);
+        var now = new DateTime(2026, 12, 8, 9, 0, 0);
+        var resetsAt = new DateTime(2026, 12, 8, 14, 30, 0).AddDays(days);
+
+        var text = AiUsageFormatter.DescribeReset(resetsAt, now, info);
+
+        Assert.EndsWith(expected, new string(text.Where(c => !char.IsWhiteSpace(c)).ToArray()));
+        if (days > 0)
+            Assert.StartsWith(resetsAt.ToString("ddd", info), text);
+        else
+            Assert.Equal(resetsAt.ToString("t", info), text);
+    }
+
     [Fact]
     public void DescribeRateLimit_SpellsOutALimitedWindowAndOverage()
     {

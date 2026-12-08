@@ -39,12 +39,20 @@ public static class AiUsageFormatter
 
         if (limit.ResetsAtUtc is { } resetsAtUtc)
         {
-            var resetsAt = resetsAtUtc.ToLocalTime();
-            var format = resetsAt.Date == nowLocal.Date ? "t" : "ddd t";
-            text += $" · resets {resetsAt.ToString(format, CultureInfo.CurrentCulture)}";
+            text += $" · resets {DescribeReset(resetsAtUtc.ToLocalTime(), nowLocal, CultureInfo.CurrentCulture)}";
         }
 
         return text;
+    }
+
+    /// <summary>
+    /// "14:30" today, "Thu 14:30" on another day. The time uses the culture's short time pattern: inside a custom format
+    /// such as "ddd t", <c>t</c> would be only the first letter of AM/PM.
+    /// </summary>
+    public static string DescribeReset(DateTime resetsAtLocal, DateTime nowLocal, CultureInfo culture)
+    {
+        var time = resetsAtLocal.ToString("t", culture);
+        return resetsAtLocal.Date == nowLocal.Date ? time : $"{resetsAtLocal.ToString("ddd", culture)} {time}";
     }
 
     /// <summary>Share of the context window in use, 0 to 1; 0 while the window is unknown.</summary>

@@ -278,10 +278,12 @@ public partial class AiChatView : UserControl
             flyout.Hide();
     }
 
+    // Opening the usage also reads the account's windows again when the ones shown are old.
     private void OnUsageOpened(object? sender, EventArgs e)
     {
         if (sender is Flyout { Content: Control content })
             PreparePopup(content);
+        _viewModel?.RefreshRateLimits();
     }
 
     private async void OnOpenUsageClick(object? sender, RoutedEventArgs e)
