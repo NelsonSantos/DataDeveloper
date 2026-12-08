@@ -23,8 +23,8 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
     public const string DefaultModelId = "sonnet";
 
     /// <summary>
-    /// The CLI has no command that lists models (and the vendor API needs a key), so these are aliases, which always
-    /// resolve to the newest model of a family and so never go stale.
+    /// The CLI lists the models of the signed-in account when it starts (<see cref="ListModelsAsync"/>). These aliases
+    /// are offered when that list can't be read: they always resolve to the newest model of a family.
     /// </summary>
     public static AiProviderCapabilities ProviderCapabilities { get; } = new()
     {
@@ -35,6 +35,7 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
             new("sonnet", "Sonnet (latest)", IsAlias: true),
             new("haiku", "Haiku (latest)", IsAlias: true)
         ],
+        ListsModels = true,
         DefaultModel = DefaultModelId,
         ModelIdExample = "claude-sonnet-5-5",
         SupportsSignIn = true,
@@ -46,11 +47,108 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
         SupportsAppTools = true
     };
 
+    private static readonly TimeSpan ListModelsTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Starts the CLI only to ask for its models: the same restrictions as a chat, no session, and no message, so no
+    /// model runs.
+    /// </summary>
+    internal static IReadOnlyList<string> ListModelsArguments { get; } =
+    [
+        "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--tools", "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence"
+    ];
+
     public override AiProviderType ProviderType => AiProviderType.ClaudeCode;
     public override string DisplayName => Name;
     public override AiProviderCapabilities Capabilities => ProviderCapabilities;
 
     protected override IReadOnlyList<string>? LoginArguments => ["auth", "login", "--claudeai"];
+
+    public override async Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default)
+    {
+        if (Locate() is not { } executable)
+            return null;
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(ListModelsTimeout);
+            await using var process = StartInteractive(executable, ListModelsArguments);
+            await process.WriteLineAsync(new JsonObject
+            {
+                ["type"] = "control_request",
+                ["request_id"] = "models",
+                ["request"] = new JsonObject { ["subtype"] = "initialize" }
+            }.ToJsonString(), limit.Token);
+
+            while (await process.ReadLineAsync(limit.Token) is { } line)
+            {
+                if (TryParseObject(line) is not { } message ||
+                    Text(message["type"]) != "control_response" ||
+                    message["response"] is not JsonObject response ||
+                    Text(response["request_id"]) != "models")
+                    continue;
+
+                return Text(response["subtype"]) == "success" && response["response"] is JsonObject result
+                    ? ReadModels(result)
+                    : null;
+            }
+
+            return null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The models in the CLI's answer to <c>initialize</c>. Its "default" entry is left out: the menu already offers the
+    /// CLI's default. Null when there are none.
+    /// </summary>
+    internal static IReadOnlyList<AiModelOption>? ReadModels(JsonObject initializeResponse)
+    {
+        if (initializeResponse["models"] is not JsonArray models)
+            return null;
+
+        var options = new List<AiModelOption>();
+        foreach (var model in models.OfType<JsonObject>())
+        {
+            var id = Text(model["value"]);
+            if (string.IsNullOrWhiteSpace(id) || id.Equals("default", StringComparison.OrdinalIgnoreCase) ||
+                options.Any(option => option.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            var label = Text(model["displayName"]);
+            // A family name ("sonnet") always resolves to that family's newest model.
+            var isAlias = !id.StartsWith("claude-", StringComparison.OrdinalIgnoreCase);
+            options.Add(new AiModelOption(id, string.IsNullOrWhiteSpace(label) ? id : label, isAlias, Text(model["description"])));
+        }
+
+        return options.Count > 0 ? options : null;
+    }
+
+    private static string? Text(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text.Trim() : null;
+
+    private static JsonObject? TryParseObject(string line)
+    {
+        try
+        {
+            return JsonNode.Parse(line) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     // The restrictions are command line flags of every call, and the CLI refuses to run with a flag it does not know.
     // Every call also checks the tools the CLI reports before the model runs (see CreateOutputWatcher).

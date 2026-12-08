@@ -357,6 +357,54 @@ public class CodexAiProviderTests : IDisposable
         Assert.Equal(_home, login.Environment!["CODEX_HOME"]);
     }
 
+    // Models
+
+    [Fact]
+    public async Task ListModels_ReadsEveryPageWithoutHiddenModels()
+    {
+        var models = await CreateProvider().ListModelsAsync();
+
+        Assert.NotNull(models);
+        Assert.Equal(["gpt-a", "gpt-b"], models.Select(model => model.Id));
+        Assert.Equal("GPT A", models[0].Label);
+        Assert.Equal("Quick", models[0].Description);
+        var process = _runner.Started.Single();
+        Assert.Equal(_home, process.Request.Environment!["CODEX_HOME"]);
+        Assert.DoesNotContain(process.Written, line => line.Contains("turn/start") || line.Contains("thread/start"));
+    }
+
+    [Fact]
+    public async Task ListModels_WithoutASignInLeavesTheFallback()
+    {
+        _runner.SignedIn = false;
+
+        Assert.Null(await CreateProvider().ListModelsAsync());
+        Assert.DoesNotContain(_runner.Started.Single().Written, line => line.Contains("model/list"));
+    }
+
+    [Fact]
+    public async Task ListModels_WithoutTheAppsOwnFolderReadsNothing()
+    {
+        Assert.Null(await CreateProvider(home: null).ListModelsAsync());
+        Assert.Empty(_runner.Started);
+    }
+
+    [Fact]
+    public void ReadModels_UsesTheModelIdAndSkipsBrokenEntries()
+    {
+        var page = JsonNode.Parse("""
+            {"data":[{"id":"x","displayName":"Only id"},{"displayName":"No id"},{"model":"gpt-z"},"text"]}
+            """)!.AsObject();
+
+        var models = CodexAiProvider.ReadModels(page);
+
+        Assert.Equal([new AiModelOption("x", "Only id"), new AiModelOption("gpt-z", "gpt-z")], models);
+        Assert.Empty(CodexAiProvider.ReadModels(null));
+    }
+
+    [Fact]
+    public void Capabilities_SayTheModelsAreListed() => Assert.True(CodexAiProvider.ProviderCapabilities.ListsModels);
+
     /// <summary>Answers --version and plays a small <c>codex app-server</c>.</summary>
     private sealed class AppServerRunner : ICliProcessRunner
     {
@@ -394,6 +442,18 @@ public class CodexAiProviderTests : IDisposable
                     [$$$"""{"id":{{{id}}},"error":{"code":-32600,"message":"no rollout found for thread id {{{parameters["threadId"]}}}"}}"""],
                 "thread/resume" => [Result("""{"thread":{"id":"resumed"},"model":"gpt-x"}""")],
                 "thread/delete" => [Result("{}")],
+                "model/list" when parameters?["cursor"] is null => [Result("""
+                    {"data":[
+                      {"id":"a","model":"gpt-a","displayName":"GPT A","description":"Quick","hidden":false},
+                      {"id":"h","model":"gpt-hidden","displayName":"Hidden","hidden":true}
+                    ],"nextCursor":"page-2"}
+                    """)],
+                "model/list" => [Result("""
+                    {"data":[
+                      {"id":"b","model":"gpt-b","displayName":"GPT B"},
+                      {"id":"a","model":"gpt-a","displayName":"GPT A again"}
+                    ],"nextCursor":null}
+                    """)],
                 "turn/start" =>
                 [
                     Result("""{"turn":{"id":"turn-1"}}"""),

@@ -16,6 +16,13 @@ public interface IAiProvider
 
     Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// The models the CLI offers to the signed-in account, without sending anything to a model; null when the provider
+    /// can't list them or the list could not be read, in which case <see cref="AiProviderCapabilities.Models"/> is used.
+    /// </summary>
+    Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AiModelOption>?>(null);
+
     /// <summary>Removes what the provider stored for a conversation; no-op when there is none.</summary>
     void ForgetSession(AiSession session)
     {

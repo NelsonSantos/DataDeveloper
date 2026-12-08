@@ -286,16 +286,77 @@ public class AiProviderChoiceTests : IDisposable
         var button = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(view)
             .OfType<Avalonia.Controls.Button>().First(b => b.Name == "ModelButton");
         var menu = Assert.IsType<Avalonia.Controls.MenuFlyout>(button.Flyout);
-        var items = menu.Items.OfType<Avalonia.Controls.MenuItem>().ToList();
-        var labels = items.Select(i => i.Header as string).ToList();
+        var providers = menu.Items.OfType<Avalonia.Controls.MenuItem>().ToList();
 
-        Assert.Equal("Claude Code", labels[0]);
-        Assert.False(items[0].IsEnabled);
+        Assert.Equal(2, providers.Count);
+        Assert.Equal("Claude Code", providers[0].Header);
+        Assert.True(providers[0].IsEnabled);
+        Assert.True(providers[0].IsChecked);
+        var claude = providers[0].Items.OfType<Avalonia.Controls.MenuItem>().Select(i => i.Header as string).ToList();
         foreach (var option in ClaudeCodeAiProvider.ProviderCapabilities.Models)
-            Assert.Contains(option.Label, labels);
-        Assert.Contains($"{FakeProvider.Name} (not found, set its path in Preferences)", labels);
-        Assert.DoesNotContain("Fast", labels);
-        Assert.Equal("Other Claude Code model...", labels[^1]);
+            Assert.Contains(option.Label, claude);
+        Assert.Equal("Other Claude Code model...", claude[^1]);
+
+        // A provider that can't be used says why, and offers no models.
+        Assert.Equal($"{FakeProvider.Name} (not found, set its path in Preferences)", providers[1].Header);
+        Assert.False(providers[1].IsEnabled);
+        Assert.False(providers[1].IsChecked);
+        Assert.Empty(providers[1].Items);
+    }
+
+    // Typing a model
+
+    [Fact]
+    public void CustomModel_IsTypedForTheProviderItWasOpenedFor()
+    {
+        var viewModel = CreateViewModel();
+        viewModel.Model = "opus";
+
+        viewModel.BeginCustomModel(AiProviderType.ClaudeCode);
+        Assert.Equal("opus", viewModel.CustomModelText);
+        Assert.StartsWith("Claude Code model id", viewModel.CustomModelHint, StringComparison.Ordinal);
+
+        viewModel.BeginCustomModel(Other);
+        Assert.Equal(string.Empty, viewModel.CustomModelText);
+        Assert.Contains("fake-1", viewModel.CustomModelHint);
+
+        viewModel.CustomModelText = "  deep-3  ";
+        viewModel.CommitCustomModel();
+
+        Assert.Equal(Other, viewModel.ProviderType);
+        Assert.Equal("deep-3", viewModel.Model);
+        Assert.Equal($"{FakeProvider.Name} \u00B7 deep-3", viewModel.ModelButtonText);
+    }
+
+    [Fact]
+    public async Task CustomModel_ForAnotherProviderStartsANewChatWhenTheCurrentOneHasMessages()
+    {
+        _factory.Runner.Answer(AnswerWithLimits);
+        var viewModel = CreateViewModel();
+        await viewModel.AskAsync("hello");
+        var firstChat = viewModel.Chats.Single(chat => chat.IsCurrent).Id;
+
+        viewModel.BeginCustomModel(Other);
+        viewModel.CustomModelText = "deep-3";
+        viewModel.CommitCustomModel();
+
+        Assert.Equal(Other, viewModel.ProviderType);
+        Assert.Empty(viewModel.Messages);
+        Assert.Equal(AiProviderType.ClaudeCode, _history.ListChats(_connection.Id).Single(chat => chat.Id == firstChat).ProviderType);
+    }
+
+    [Fact]
+    public void CustomModel_EmptyChoosesTheCliDefault()
+    {
+        var viewModel = CreateViewModel();
+        viewModel.Model = "opus";
+
+        viewModel.BeginCustomModel(AiProviderType.ClaudeCode);
+        viewModel.CustomModelText = "   ";
+        viewModel.CommitCustomModel();
+
+        Assert.Equal(string.Empty, viewModel.Model);
+        Assert.Equal("Claude Code \u00B7 CLI default", viewModel.ModelButtonText);
     }
 
     // Preferences
@@ -336,6 +397,56 @@ public class AiProviderChoiceTests : IDisposable
 
         Assert.Equal(Other, preferences.SelectedProvider!.ProviderType);
         Assert.Equal(Other, preferences.DefaultProvider!.ProviderType);
+    }
+
+    // Models listed by the CLI
+
+    [Fact]
+    public async Task Chat_OffersTheModelsTheCliListsAndKeepsAModelNoLongerListed()
+    {
+        _factory.Fake.Listed = [new AiModelOption("deep-2", "Deep 2", Description: "Newest")];
+        var catalog = new AiModelCatalog(_factory, _settings.Load);
+        var chat = new AiChatViewModel(_connection, _factory, _settings, _history,
+            new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite), modelCatalog: catalog);
+
+        chat.SelectModel(Other, "deep-2");
+        await catalog.RefreshAsync(Other);
+
+        Assert.Equal(["deep-2"], chat.ModelOptions.Select(option => option.Id));
+        Assert.Equal("Deep 2", chat.ModelLabel);
+        // Claude's CLI listed nothing here, so its fallback aliases stay.
+        Assert.Equal(ClaudeCodeAiProvider.ProviderCapabilities.Models, chat.ModelsOf(AiProviderType.ClaudeCode));
+
+        chat.SelectModel(Other, "retired-model");
+        Assert.Equal("retired-model", chat.Model);
+        Assert.Equal("retired-model", chat.ModelLabel);
+    }
+
+    [Fact]
+    public async Task Chat_WithoutACliListUsesTheProvidersOwnModels()
+    {
+        var catalog = new AiModelCatalog(_factory, _settings.Load);
+        var chat = new AiChatViewModel(_connection, _factory, _settings, _history,
+            new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite), modelCatalog: catalog);
+
+        chat.SelectModel(Other, "deep");
+        await catalog.RefreshAsync(Other);
+
+        Assert.Equal(FakeProvider.ProviderCapabilities.Models, chat.ModelOptions);
+        Assert.Equal("Deep", chat.ModelLabel);
+    }
+
+    [Fact]
+    public async Task Preferences_SuggestTheModelsTheCliLists()
+    {
+        _factory.Fake.Listed = [new AiModelOption("deep-2", "Deep 2")];
+        var catalog = new AiModelCatalog(_factory, _settings.Load);
+        await catalog.RefreshAsync(Other);
+        var preferences = new PreferencesViewModel(_settings, _factory, catalog);
+
+        preferences.SelectedProvider = preferences.Providers.Single(provider => provider.ProviderType == Other);
+
+        Assert.Equal(["deep-2"], preferences.ModelSuggestions);
     }
 
     private sealed class TwoProviderFactory(string sessionsRoot) : AiProviderFactoryService(new NeverRunner(), sessionsRoot)
@@ -387,8 +498,15 @@ public class AiProviderChoiceTests : IDisposable
             CommandName = "datadeveloper-missing-fake-cli",
             Models = [new AiModelOption("fast", "Fast"), new AiModelOption("deep", "Deep")],
             DefaultModel = "fast",
-            ModelIdExample = "fake-1"
+            ModelIdExample = "fake-1",
+            ListsModels = true
         };
+
+        /// <summary>What the fake CLI lists; null means it can't.</summary>
+        public IReadOnlyList<AiModelOption>? Listed { get; set; }
+
+        public Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(Listed);
 
         public List<AiSession> Forgotten { get; } = [];
         public List<(string? Model, AiChatRequest Request)> Requests { get; } = [];

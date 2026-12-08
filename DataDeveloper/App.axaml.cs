@@ -116,6 +116,11 @@ public partial class App : Application
             System.IO.Path.Combine(AppDataFileService.AppDataDirectory, "ai-sessions"),
             System.IO.Path.Combine(AppDataFileService.AppDataDirectory, "codex")));
         services.AddSingleton<IAiSettingsRepository, SqliteAiSettingsRepository>();
+        services.AddSingleton(provider =>
+        {
+            var settings = provider.GetRequiredService<IAiSettingsRepository>();
+            return new AiModelCatalog(provider.GetRequiredService<AiProviderFactoryService>(), settings.Load);
+        });
         services.AddSingleton<IAiChatHistoryRepository, SqliteAiChatHistoryRepository>();
         services.AddSingleton<IAiConnectionCleanup, AiConnectionCleanup>();
         services.AddTransient<PreferencesViewModel>();

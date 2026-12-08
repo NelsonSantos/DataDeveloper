@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Reactive;
+using System.Reactive.Concurrency;
 using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -48,6 +49,7 @@ public partial class AiChatViewModel : ViewModelBase
     private long? _contextWindow;
     private readonly Dictionary<AiProviderType, Dictionary<string, AiRateLimit>> _rateLimits = [];
     private FailedTurn? _failedTurn;
+    private readonly AiModelCatalog? _modelCatalog;
 
     public AiChatViewModel(
         IConnectionSettings connection,
@@ -56,7 +58,8 @@ public partial class AiChatViewModel : ViewModelBase
         IAiChatHistoryRepository historyRepository,
         AiSqlContextBuilder contextBuilder,
         AiToolServer? toolServer = null,
-        AiMetadataTools? metadataTools = null)
+        AiMetadataTools? metadataTools = null,
+        AiModelCatalog? modelCatalog = null)
     {
         _connection = connection;
         _providerFactory = providerFactory;
@@ -65,7 +68,9 @@ public partial class AiChatViewModel : ViewModelBase
         _contextBuilder = contextBuilder;
         _toolServer = toolServer;
         _metadataTools = metadataTools;
+        _modelCatalog = modelCatalog;
         _providerType = NewChatProvider();
+        _customModelProvider = _providerType;
 
         // The panel opens the connection's most recently active conversation; a new one is created on first use.
         LoadChat(historyRepository.ListChats(connection.Id).FirstOrDefault());
@@ -88,12 +93,18 @@ public partial class AiChatViewModel : ViewModelBase
         {
             this.RaisePropertyChanged(nameof(InputHint));
         });
-        this.WhenAnyValue(vm => vm.Model).Subscribe(_ => this.RaisePropertyChanged(nameof(ModelLabel)));
-        this.WhenAnyValue(vm => vm.ProviderType).Skip(1).Subscribe(_ =>
+        this.WhenAnyValue(vm => vm.Model).Subscribe(_ =>
         {
+            this.RaisePropertyChanged(nameof(ModelLabel));
+            this.RaisePropertyChanged(nameof(ModelButtonText));
+        });
+        this.WhenAnyValue(vm => vm.CustomModelProvider).Skip(1).Subscribe(_ => this.RaisePropertyChanged(nameof(CustomModelHint)));
+        this.WhenAnyValue(vm => vm.ProviderType).Skip(1).Subscribe(providerType =>
+        {
+            CustomModelProvider = providerType;
             foreach (var name in new[]
                      {
-                         nameof(Provider), nameof(ModelOptions), nameof(ModelLabel), nameof(CustomModelHint), nameof(UsagePage),
+                         nameof(Provider), nameof(ModelOptions), nameof(ModelLabel), nameof(ModelButtonText), nameof(UsagePage),
                          nameof(UsageLinkText), nameof(UsageLinkTip), nameof(ReportsRateLimits)
                      })
                 this.RaisePropertyChanged(name);
@@ -104,6 +115,51 @@ public partial class AiChatViewModel : ViewModelBase
             if (!_isApplyingChat && _chatId is { } chatId)
                 _historyRepository.SetChatModel(chatId, model);
         });
+
+        if (modelCatalog is not null)
+        {
+            // The catalog lives as long as the app; a weak reference lets a closed chat go.
+            var chat = new WeakReference<AiChatViewModel>(this);
+            Action<AiProviderType>? onModelsChanged = null;
+            onModelsChanged = providerType =>
+            {
+                if (chat.TryGetTarget(out var target))
+                    RxSchedulers.MainThreadScheduler.Schedule(() => target.OnModelsChanged(providerType));
+                else
+                    modelCatalog.ModelsChanged -= onModelsChanged;
+            };
+            modelCatalog.ModelsChanged += onModelsChanged;
+            RefreshModels();
+        }
+    }
+
+    /// <summary>Raised on the UI thread when a provider's list of models changed, so the model menu can be rebuilt.</summary>
+    public event Action? ModelListsChanged;
+
+    /// <summary>Reads the providers' lists of models again when the ones kept are old; the menu updates when they arrive.</summary>
+    public void RefreshModels()
+    {
+        if (_modelCatalog is null)
+            return;
+
+        foreach (var provider in Providers)
+            _ = _modelCatalog.RefreshAsync(provider.ProviderType);
+    }
+
+    /// <summary>The models offered for a provider: the list its CLI reported, or the provider's fallback list.</summary>
+    public IReadOnlyList<AiModelOption> ModelsOf(AiProviderType providerType) =>
+        _modelCatalog?.GetModels(providerType) ?? _providerFactory.Describe(providerType).Capabilities.Models;
+
+    private void OnModelsChanged(AiProviderType providerType)
+    {
+        if (providerType == ProviderType)
+        {
+            this.RaisePropertyChanged(nameof(ModelOptions));
+            this.RaisePropertyChanged(nameof(ModelLabel));
+            this.RaisePropertyChanged(nameof(ModelButtonText));
+        }
+
+        ModelListsChanged?.Invoke();
     }
 
     /// <summary>The providers the app supports, in the order the model menu offers them.</summary>
@@ -123,11 +179,33 @@ public partial class AiChatViewModel : ViewModelBase
     /// Models the chat's provider offers in the picker; any other model or pinned version can be typed through
     /// "Other model...".
     /// </summary>
-    public IReadOnlyList<AiModelOption> ModelOptions => Provider.Capabilities.Models;
+    public IReadOnlyList<AiModelOption> ModelOptions => ModelsOf(ProviderType);
 
-    public string CustomModelHint => Provider.Capabilities.ModelIdExample is { } example
-        ? $"Model id (e.g. {example}) or alias"
-        : "Model id or alias";
+    /// <summary>The provider "Other model..." was opened for; the typed model is chosen for it.</summary>
+    [Reactive] private AiProviderType _customModelProvider;
+
+    /// <summary>The model id being typed in "Other model...".</summary>
+    [Reactive] private string _customModelText = string.Empty;
+
+    public string CustomModelHint => _providerFactory.Describe(CustomModelProvider).Capabilities.ModelIdExample is { } example
+        ? $"{_providerFactory.Describe(CustomModelProvider).DisplayName} model id (e.g. {example}) or alias"
+        : $"{_providerFactory.Describe(CustomModelProvider).DisplayName} model id or alias";
+
+    /// <summary>Starts typing a model for the provider; the current model is offered when it is the chat's provider.</summary>
+    public void BeginCustomModel(AiProviderType providerType)
+    {
+        CustomModelProvider = providerType;
+        CustomModelText = providerType == ProviderType ? Model?.Trim() ?? string.Empty : string.Empty;
+    }
+
+    /// <summary>
+    /// Chooses the typed model, like a model picked from the menu: for another provider this starts a new chat when the
+    /// current one has messages. An empty text chooses the CLI's default.
+    /// </summary>
+    public void CommitCustomModel() => SelectModel(CustomModelProvider, CustomModelText?.Trim() ?? string.Empty);
+
+    /// <summary>Text of the model button: with several providers it also names the chat's provider.</summary>
+    public string ModelButtonText => Providers.Count > 1 ? $"{Provider.DisplayName} \u00B7 {ModelLabel}" : ModelLabel;
 
     public Uri? UsagePage => Provider.Capabilities.UsagePage;
 

@@ -23,6 +23,7 @@ public partial class PreferencesViewModel : ViewModelBase
 
     private readonly IAiSettingsRepository? _settingsRepository;
     private readonly AiProviderFactoryService? _providerFactory;
+    private readonly AiModelCatalog? _modelCatalog;
 
     // Edits of each provider's settings, kept while the user switches between providers and saved together.
     private readonly Dictionary<AiProviderType, AiProviderSettings> _drafts = [];
@@ -37,10 +38,14 @@ public partial class PreferencesViewModel : ViewModelBase
         SignInCommand = ReactiveCommand.CreateFromTask(() => Task.CompletedTask);
     }
 
-    public PreferencesViewModel(IAiSettingsRepository settingsRepository, AiProviderFactoryService providerFactory)
+    public PreferencesViewModel(
+        IAiSettingsRepository settingsRepository,
+        AiProviderFactoryService providerFactory,
+        AiModelCatalog? modelCatalog = null)
     {
         _settingsRepository = settingsRepository;
         _providerFactory = providerFactory;
+        _modelCatalog = modelCatalog;
 
         Providers = providerFactory.SupportedProviders;
         foreach (var provider in Providers)
@@ -108,13 +113,30 @@ public partial class PreferencesViewModel : ViewModelBase
         TimeoutSeconds = settings.TimeoutSeconds;
         ProviderName = provider.DisplayName;
         SupportsSignIn = provider.Capabilities.SupportsSignIn;
-        ModelSuggestions = provider.Capabilities.Models.Select(option => option.Id).ToList();
+        ShowModelSuggestions(provider.ProviderType);
+        _ = RefreshModelSuggestionsAsync(provider.ProviderType, force: false);
         DetectedPath = CliExecutableLocator.Locate(provider.Capabilities.CommandName) ?? "not found";
 
         // A result belongs to the provider it was run for.
         TestResult = string.Empty;
         TestSucceeded = false;
         TestFailed = false;
+    }
+
+    private void ShowModelSuggestions(AiProviderType providerType) =>
+        ModelSuggestions = (_modelCatalog?.GetModels(providerType) ?? _providerFactory?.Describe(providerType).Capabilities.Models ?? [])
+            .Select(option => option.Id)
+            .ToList();
+
+    // The lists come from the saved settings' executable; suggestions only change while the same provider is shown.
+    private async Task RefreshModelSuggestionsAsync(AiProviderType providerType, bool force)
+    {
+        if (_modelCatalog is null)
+            return;
+
+        await _modelCatalog.RefreshAsync(providerType, force);
+        if (_providerType == providerType)
+            ShowModelSuggestions(providerType);
     }
 
     private void KeepEdits() => _drafts[_providerType] = BuildSettings();
@@ -182,9 +204,12 @@ public partial class PreferencesViewModel : ViewModelBase
             IsBusy = false;
         }
 
-        // Confirm right away that the CLI now answers.
+        // Confirm right away that the CLI now answers, and read the models of the account that just signed in.
         if (signedIn)
+        {
+            _ = RefreshModelSuggestionsAsync(_providerType, force: true);
             await TestAsync();
+        }
     }
 
     private async Task TestAsync()

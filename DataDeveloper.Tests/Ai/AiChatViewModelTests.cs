@@ -815,15 +815,18 @@ public class AiChatViewModelTests : IDisposable
         var button = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(view)
             .OfType<Avalonia.Controls.Button>().First(b => b.Name == "ModelButton");
         var menu = Assert.IsType<Avalonia.Controls.MenuFlyout>(button.Flyout);
-        var labels = menu.Items.OfType<Avalonia.Controls.MenuItem>().Select(i => i.Header as string).ToList();
+        var providers = menu.Items.OfType<Avalonia.Controls.MenuItem>().ToList();
 
-        // Claude and Codex are both offered, so each group is named.
-        Assert.Equal("Claude Code", labels[0]);
-        Assert.Contains("CLI default", labels);
-        Assert.Contains("Other Claude Code model...", labels);
+        // Claude and Codex are both offered, so each is an item whose submenu holds its models.
+        Assert.Equal("Claude Code", providers[0].Header);
+        Assert.True(providers[0].IsChecked);
+        Assert.StartsWith("Codex", providers[1].Header as string, StringComparison.Ordinal);
+        var claude = providers[0].Items.OfType<Avalonia.Controls.MenuItem>().Select(i => i.Header as string).ToList();
+        Assert.Equal("CLI default", claude[0]);
         foreach (var option in viewModel.ModelOptions)
-            Assert.Contains(option.Label, labels);
-        Assert.Contains(labels, label => label?.StartsWith("Codex", StringComparison.Ordinal) == true);
+            Assert.Contains(option.Label, claude);
+        Assert.Equal("Other Claude Code model...", claude[^1]);
+        Assert.Equal("Claude Code \u00B7 Sonnet (latest)", viewModel.ModelButtonText);
     }
 
     private sealed class ScriptedRunner : ICliProcessRunner
