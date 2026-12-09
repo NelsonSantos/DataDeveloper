@@ -3,7 +3,8 @@ namespace DataDeveloper.Data.Ai;
 /// <summary>
 /// An AI assistant the chat can talk to. How it is reached (a process per message, a long running server, a protocol
 /// such as ACP) is the implementation's business. Every implementation must fail closed: while it cannot confirm that
-/// the agent's own tools are blocked, it reports itself unavailable and sends nothing to the model.
+/// the agent's own tools are blocked, it reports itself unavailable and sends nothing to the model, unless the user has
+/// allowed what it found (<see cref="AllowTools"/>).
 /// </summary>
 public interface IAiProvider
 {
@@ -29,6 +30,14 @@ public interface IAiProvider
     /// </summary>
     Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AiRateLimit>?>(null);
+
+    /// <summary>
+    /// Records that the user allows what <paramref name="consent"/> describes, so the provider is used with that
+    /// installed version from now on. No-op for providers that never ask.
+    /// </summary>
+    void AllowTools(AiToolConsent consent)
+    {
+    }
 
     /// <summary>Removes what the provider stored for a conversation; no-op when there is none.</summary>
     void ForgetSession(AiSession session)

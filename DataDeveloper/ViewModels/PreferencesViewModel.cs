@@ -36,6 +36,7 @@ public partial class PreferencesViewModel : ViewModelBase
         CancelCommand = ReactiveCommand.Create<StyledElement>(_ => { });
         TestCommand = ReactiveCommand.CreateFromTask(() => Task.CompletedTask);
         SignInCommand = ReactiveCommand.CreateFromTask(() => Task.CompletedTask);
+        AllowToolsCommand = ReactiveCommand.CreateFromTask(() => Task.CompletedTask);
     }
 
     public PreferencesViewModel(
@@ -67,6 +68,7 @@ public partial class PreferencesViewModel : ViewModelBase
         var idle = this.WhenAnyValue(vm => vm.IsBusy, busy => !busy);
         TestCommand = ReactiveCommand.CreateFromTask(TestAsync, idle);
         SignInCommand = ReactiveCommand.CreateFromTask(SignInAsync, idle);
+        AllowToolsCommand = ReactiveCommand.CreateFromTask(AllowToolsAsync, idle);
     }
 
     /// <summary>The providers whose settings can be edited; the dialog lets the user pick one when there are several.</summary>
@@ -93,10 +95,17 @@ public partial class PreferencesViewModel : ViewModelBase
     [Reactive] private bool _testSucceeded;
     [Reactive] private bool _testFailed;
 
+    /// <summary>The test found tools the user may allow for the installed version.</summary>
+    [Reactive] private bool _canAllowTools;
+    private AiToolConsent? _toolConsent;
+
     public ReactiveCommand<StyledElement, Unit> SaveCommand { get; }
     public ReactiveCommand<StyledElement, Unit> CancelCommand { get; }
     public ReactiveCommand<Unit, Unit> TestCommand { get; }
     public ReactiveCommand<Unit, Unit> SignInCommand { get; }
+
+    /// <summary>Allows what the last test found for the installed version, then tests again.</summary>
+    public ReactiveCommand<Unit, Unit> AllowToolsCommand { get; }
 
     public decimal MinTimeoutSeconds => AiProviderSettings.MinTimeoutSeconds;
     public decimal MaxTimeoutSeconds => AiProviderSettings.MaxTimeoutSeconds;
@@ -121,6 +130,7 @@ public partial class PreferencesViewModel : ViewModelBase
         TestResult = string.Empty;
         TestSucceeded = false;
         TestFailed = false;
+        SetToolConsent(null);
     }
 
     private void ShowModelSuggestions(AiProviderType providerType) =>
@@ -212,6 +222,22 @@ public partial class PreferencesViewModel : ViewModelBase
         }
     }
 
+    private void SetToolConsent(AiToolConsent? consent)
+    {
+        _toolConsent = consent;
+        CanAllowTools = consent is not null;
+    }
+
+    private async Task AllowToolsAsync()
+    {
+        if (_providerFactory is null || _toolConsent is not { } consent)
+            return;
+
+        _providerFactory.Create(BuildSettings()).AllowTools(consent);
+        SetToolConsent(null);
+        await TestAsync();
+    }
+
     private async Task TestAsync()
     {
         if (_providerFactory is null)
@@ -220,6 +246,7 @@ public partial class PreferencesViewModel : ViewModelBase
         IsBusy = true;
         TestSucceeded = false;
         TestFailed = false;
+        SetToolConsent(null);
         TestResult = "Testing...";
 
         try
@@ -231,6 +258,7 @@ public partial class PreferencesViewModel : ViewModelBase
             {
                 TestResult = availability.Detail ?? $"{provider.DisplayName} is not available.";
                 TestFailed = true;
+                SetToolConsent(availability.ToolConsent);
                 return;
             }
 
@@ -240,6 +268,7 @@ public partial class PreferencesViewModel : ViewModelBase
 
             TestSucceeded = response.Success;
             TestFailed = !response.Success;
+            SetToolConsent(response.ToolConsent);
             TestResult = response.Success
                 ? $"Connected ({availability.Version}, {availability.ExecutablePath}) - answered \"{response.Content}\" in {stopwatch.Elapsed.TotalSeconds:0.0}s."
                 : response.ErrorMessage ?? "The assistant did not answer.";

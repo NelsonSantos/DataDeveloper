@@ -545,6 +545,67 @@ public class AiChatViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task AllowTools_IsOfferedForAConsentAndSendsTheMessageAgainAfterAllowing()
+    {
+        var provider = new ConsentProvider();
+        var viewModel = new AiChatViewModel(_connection, new SingleProviderFactory(provider, SessionsRoot),
+            new FixedSettings(new AiProviderSettings()), _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+
+        await viewModel.AskAsync("hello");
+        var error = viewModel.Messages[^1];
+
+        Assert.True(error.IsError);
+        Assert.Contains("- new_tool: does things.", error.Content);
+        Assert.DoesNotContain("Check Preferences", error.Content);
+        Assert.NotNull(error.AllowToolsCommand);
+        Assert.Contains("Codex 9.9", error.AllowToolsHint);
+        Assert.NotNull(error.RetryCommand);
+
+        await error.AllowToolsCommand!.Execute().ToTask();
+
+        Assert.Same(provider.Consent, Assert.Single(provider.Allowed));
+        Assert.Equal(["hello", "ok"], viewModel.Messages.Select(m => m.Content));
+        Assert.Equal(2, provider.Requests);
+    }
+
+    [Fact]
+    public async Task AllowTools_IsNotOfferedForOtherErrors()
+    {
+        _runner.Answer(AuthError, exitCode: 1);
+        var viewModel = CreateViewModel();
+
+        await viewModel.AskAsync("hello");
+
+        Assert.Null(viewModel.Messages[^1].AllowToolsCommand);
+    }
+
+    private sealed class ConsentProvider : IAiProvider
+    {
+        public AiToolConsent Consent { get; } = new("key", "Codex 9.9", ["new_tool: does things."]);
+        public List<AiToolConsent> Allowed { get; } = [];
+        public int Requests { get; private set; }
+
+        public AiProviderType ProviderType => AiProviderType.ClaudeCode;
+        public string DisplayName => "Consent";
+        public AiProviderCapabilities Capabilities { get; } = new() { CommandName = "consent" };
+
+        public Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests++;
+            return Task.FromResult(Allowed.Count > 0
+                ? AiChatResponse.Ok("ok")
+                : AiChatResponse.Fail(Consent.Description) with { ToolConsent = Consent });
+        }
+
+        public void AllowTools(AiToolConsent consent) => Allowed.Add(consent);
+    }
+
+    [Fact]
     public async Task Retry_IsOfferedOnlyForTheLatestError()
     {
         _runner.Answer(AuthError, exitCode: 1);

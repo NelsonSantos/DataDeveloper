@@ -54,6 +54,10 @@ public abstract class CliAiProviderBase : IAiProvider
     {
     }
 
+    public virtual void AllowTools(AiToolConsent consent)
+    {
+    }
+
     protected virtual IReadOnlyList<string> VersionArguments => ["--version"];
 
     /// <summary>Arguments of the CLI's own sign-in command, or null when it has none.</summary>
@@ -81,7 +85,7 @@ public abstract class CliAiProviderBase : IAiProvider
         var lockdown = await CheckLockdownAsync(executable, cancellationToken);
         return lockdown.IsConfirmed
             ? new AiProviderAvailability(true, executable, version, null)
-            : new AiProviderAvailability(false, executable, version, UnconfirmedMessage(lockdown));
+            : new AiProviderAvailability(false, executable, version, UnconfirmedMessage(lockdown), lockdown.Consent);
     }
 
     public async Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default)
@@ -124,7 +128,7 @@ public abstract class CliAiProviderBase : IAiProvider
 
         var lockdown = await CheckLockdownAsync(executable, cancellationToken);
         if (!lockdown.IsConfirmed)
-            return AiChatResponse.Fail(UnconfirmedMessage(lockdown));
+            return AiChatResponse.Fail(UnconfirmedMessage(lockdown)) with { ToolConsent = lockdown.Consent };
 
         if (request.Session is not { } session || Capabilities.Sessions == AiSessionSupport.None)
             return await ExchangeAsync(executable, request, AiSessionMode.None, timeout, cancellationToken);
@@ -166,8 +170,10 @@ public abstract class CliAiProviderBase : IAiProvider
         }
     }
 
-    private string UnconfirmedMessage(AiLockdownStatus lockdown) =>
-        $"{DisplayName} is not being used because its restrictions could not be confirmed: {lockdown.Reason}";
+    private string UnconfirmedMessage(AiLockdownStatus lockdown) => lockdown.Consent is { } consent
+        ? $"{consent.Description}\nYou can allow this version and use {DisplayName} anyway. The app still runs it read-only, without "
+          + "the shell or web search, and declines every request to run commands or change files."
+        : $"{DisplayName} is not being used because its restrictions could not be confirmed: {lockdown.Reason}";
 
     protected Task<CliProcessResult> RunAsync(
         string executable,

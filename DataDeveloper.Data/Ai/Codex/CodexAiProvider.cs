@@ -9,7 +9,8 @@ namespace DataDeveloper.Data.Ai.Codex;
 /// OpenAI's Codex CLI through <c>codex app-server</c> (JSON-RPC over stdio), started once per message. Codex runs with
 /// a config folder of the app's own, so none of the user's Codex settings, MCP servers, skills or hooks reach the chat;
 /// the user signs in there once. Its shell, file and image tools are taken away on every turn, and before Codex is
-/// used the app checks, once per installed version, which tools it really offers the model.
+/// used the app checks, once per installed version, which tools it really offers the model and whether those that
+/// would reach files are refused. What the check can't confirm is shown to the user, who may allow that version.
 /// </summary>
 public sealed class CodexAiProvider : CliAiProviderBase
 {
@@ -19,7 +20,7 @@ public sealed class CodexAiProvider : CliAiProviderBase
     public const string ToolTokenVariable = "DATADEVELOPER_MCP_TOKEN";
 
     // Changes whenever the restrictions change, so earlier checks no longer count.
-    private const int CheckFormat = 1;
+    private const int CheckFormat = 2;
     private const string CheckFileName = "datadeveloper-check.json";
     private const string CheckProviderName = "datadeveloper_check";
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(60);
@@ -28,14 +29,22 @@ public sealed class CodexAiProvider : CliAiProviderBase
     private const int MaxModelPages = 5;
     private static readonly ConcurrentDictionary<string, bool> CheckedVersions = new(StringComparer.Ordinal);
 
-    /// <summary>Features that give the agent tools or run code of their own; all of them are turned off.</summary>
+    /// <summary>
+    /// Features that give the agent tools or run code of their own; all of them are turned off. <c>code_mode_host</c>
+    /// stays on: newer versions run the app's tools only through <c>exec</c>, which needs it, and the check confirms that
+    /// what <c>exec</c> could reach beyond them is refused.
+    /// </summary>
     internal static readonly IReadOnlyList<string> DisabledFeatures =
     [
         "shell_tool", "unified_exec", "shell_snapshot", "multi_agent", "goals", "apps", "plugins", "remote_plugin",
         "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use", "image_generation",
-        "in_app_browser", "tool_suggest", "skill_search", "hooks", "code_mode_host", "workspace_dependencies",
+        "in_app_browser", "tool_suggest", "skill_search", "hooks", "workspace_dependencies",
         "skill_mcp_dependency_install", "memories", "apply_patch_streaming_events"
     ];
+
+    // A 1x1 PNG: the check asks Codex to read it, which must be refused.
+    private static readonly byte[] CheckImage = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
 
     private readonly string? _home;
 
@@ -182,67 +191,137 @@ public sealed class CodexAiProvider : CliAiProviderBase
         if (!version.Started || version.TimedOut || version.ExitCode != 0)
             return AiLockdownStatus.Unconfirmed("its version could not be read.");
 
-        var key = $"{CheckFormat}|{executable}|{version.StandardOutput.Trim()}|{Settings.Model?.Trim()}";
+        var versionText = version.StandardOutput.Trim();
+        var key = CheckKey(executable, versionText);
         if (CheckedVersions.ContainsKey(key) || ReadCheckedKeys().Contains(key))
         {
             CheckedVersions[key] = true;
             return AiLockdownStatus.Confirmed;
         }
 
-        var reason = await CheckToolsAsync(executable, cancellationToken);
-        if (reason is not null)
-            return AiLockdownStatus.Unconfirmed(reason);
+        var findings = await CheckToolsAsync(executable, cancellationToken);
+        if (findings.Count > 0)
+            return AiLockdownStatus.NeedsConsent(new AiToolConsent(key, VersionLabel(versionText), findings));
 
-        CheckedVersions[key] = true;
-        SaveCheckedKey(key);
+        Remember(key);
         return AiLockdownStatus.Confirmed;
     }
 
     /// <summary>
-    /// Runs Codex as a real call would, against a stand-in model server on the loopback, and reads the tools it offers.
-    /// Null when they are only the accepted ones; otherwise why not.
+    /// The user allows the version the consent is about; it is then used like a checked one. A consent of another
+    /// executable or version, or one this app did not issue, changes nothing that a later check would accept.
     /// </summary>
-    private async Task<string?> CheckToolsAsync(string executable, CancellationToken cancellationToken)
+    public override void AllowTools(AiToolConsent consent)
     {
-        await using var model = new CodexCheckModelServer();
-        using var toolServer = new AiToolServer();
-        using var endpoint = toolServer.Open(
-        [
-            new McpTool(AiToolNames.ListTables, "Lists the tables.", [], (_, _) => Task.FromResult(new McpToolResult(string.Empty))),
-            new McpTool(AiToolNames.DescribeTable, "Describes a table.", [], (_, _) => Task.FromResult(new McpToolResult(string.Empty)))
-        ]);
+        if (_home is not null && consent.Key.StartsWith($"{CheckFormat}|", StringComparison.Ordinal))
+            Remember(consent.Key);
+    }
 
-        var arguments = BuildArguments(endpoint.Access.Endpoint).Concat(ModelServerArguments(model.BaseUrl)).ToList();
+    private string CheckKey(string executable, string version) => $"{CheckFormat}|{executable}|{version}|{Settings.Model?.Trim()}";
 
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(CheckTimeout);
-        var folder = Path.GetTempPath();
+    private void Remember(string key)
+    {
+        CheckedVersions[key] = true;
+        SaveCheckedKey(key);
+    }
 
+    // "codex-cli 0.174.0" -> "Codex 0.174.0".
+    private string VersionLabel(string version)
+    {
+        var number = version.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+        return string.IsNullOrWhiteSpace(number) ? DisplayName : $"{DisplayName} {number}";
+    }
+
+    /// <summary>
+    /// Runs Codex as a real call would, against a stand-in model server on the loopback. The stand-in reads the tools
+    /// Codex offers and, when there is an exec tool, has it run a script that lists the nested tools, tries to write a
+    /// file and read an image, and calls one of the app's tools. Empty when everything is as expected; otherwise what
+    /// the user is asked to allow.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> CheckToolsAsync(string executable, CancellationToken cancellationToken)
+    {
+        var folder = Directory.CreateTempSubdirectory("datadeveloper-codex-check").FullName;
         try
         {
-            await using var process = StartInteractive(executable, arguments, null,
-                new Dictionary<string, string> { [ToolTokenVariable] = endpoint.Access.BearerToken });
-            var client = new CodexAppServerClient(process);
-            await client.InitializeAsync(limit.Token);
-            var thread = await client.RequestAsync("thread/start", BuildThreadStart(Settings.Model, folder, "Answer OK.", ephemeral: true), limit.Token);
-            var threadId = thread?["thread"]?["id"]?.GetValue<string>() ?? throw new IOException("Codex did not name the thread.");
-            await client.RequestAsync("turn/start", BuildTurnStart(threadId, "Reply OK."), limit.Token);
-            await client.WaitForNotificationAsync((method, _) => method == "turn/completed", limit.Token);
+            var patchFile = Path.Combine(folder, "check-patch.txt");
+            var imageFile = Path.Combine(folder, "check-image.png");
+            await File.WriteAllBytesAsync(imageFile, CheckImage, cancellationToken);
 
-            var request = await model.FirstRequest.WaitAsync(TimeSpan.FromSeconds(5), limit.Token);
-            return CodexToolInventory.Check(CodexToolInventory.Read(request), AiToolServer.ServerName);
+            var appTool = CodexToolInventory.AppToolNames(AiToolServer.ServerName)[0];
+            var script = CodexToolInventory.ProbeScript(patchFile, imageFile, appTool);
+            var execFound = false;
+            var answered = 0;
+
+            JsonObject? Respond(JsonObject request)
+            {
+                // Only the first request gets the script; the next one carries its output and gets "OK".
+                if (Interlocked.Increment(ref answered) != 1)
+                    return null;
+                var exec = CodexToolInventory.FindExec(request);
+                execFound = exec.Found;
+                return exec.Found ? CodexToolInventory.ProbeCall(exec.Namespace, script) : null;
+            }
+
+            var appToolCalled = false;
+            await using var model = new CodexCheckModelServer(Respond);
+            using var toolServer = new AiToolServer();
+            using var endpoint = toolServer.Open(
+            [
+                new McpTool(AiToolNames.ListTables, "Lists the tables.", [], (_, _) =>
+                {
+                    appToolCalled = true;
+                    return Task.FromResult(new McpToolResult("No tables."));
+                }),
+                new McpTool(AiToolNames.DescribeTable, "Describes a table.", [], (_, _) => Task.FromResult(new McpToolResult(string.Empty)))
+            ]);
+
+            var arguments = BuildArguments(endpoint.Access.Endpoint).Concat(ModelServerArguments(model.BaseUrl)).ToList();
+
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(CheckTimeout);
+
+            try
+            {
+                await using var process = StartInteractive(executable, arguments, null,
+                    new Dictionary<string, string> { [ToolTokenVariable] = endpoint.Access.BearerToken });
+                var client = new CodexAppServerClient(process);
+                await client.InitializeAsync(limit.Token);
+                var thread = await client.RequestAsync("thread/start", BuildThreadStart(Settings.Model, folder, "Answer OK.", ephemeral: true), limit.Token);
+                var threadId = thread?["thread"]?["id"]?.GetValue<string>() ?? throw new IOException("Codex did not name the thread.");
+                await client.RequestAsync("turn/start", BuildTurnStart(threadId, "Reply OK."), limit.Token);
+                await client.WaitForNotificationAsync((method, _) => method == "turn/completed", limit.Token);
+
+                var first = await model.FirstRequest.WaitAsync(TimeSpan.FromSeconds(5), limit.Token);
+                var probe = model.Requests.Skip(1).Select(CodexToolInventory.ReadProbe).FirstOrDefault(result => result is not null);
+                if (execFound && probe is null)
+                    probe = CodexProbeResult.NotRun("Codex did not run the check script");
+
+                return CodexToolInventory.Evaluate(
+                    CodexToolInventory.Read(first), probe, File.Exists(patchFile), appToolCalled, AiToolServer.ServerName);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return ["the check of its tools did not finish in time, so they are unknown."];
+            }
+            catch (TimeoutException)
+            {
+                return ["Codex did not send the check request to the model, so its tools are unknown."];
+            }
+            catch (Exception exception) when (exception is IOException or CodexRpcException or CliProcessStartException or JsonException or InvalidOperationException)
+            {
+                return ["the check of its tools failed (" + exception.Message + "), so they are unknown."];
+            }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        finally
         {
-            return "the check of its tools did not finish in time.";
-        }
-        catch (TimeoutException)
-        {
-            return "Codex did not send the check request to the model.";
-        }
-        catch (Exception exception) when (exception is IOException or CodexRpcException or CliProcessStartException or JsonException or InvalidOperationException)
-        {
-            return "the check of its tools failed: " + exception.Message;
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Only a temporary folder.
+            }
         }
     }
 

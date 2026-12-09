@@ -82,6 +82,7 @@ public partial class AiChatViewModel : ViewModelBase
         var canSend = this.WhenAnyValue(vm => vm.IsBusy, vm => vm.Draft, (busy, draft) => !busy && !string.IsNullOrWhiteSpace(draft));
         SendCommand = ReactiveCommand.CreateFromTask(() => SendFromComposerAsync(Draft), canSend);
         _retryCommand = ReactiveCommand.CreateFromTask(RetryAsync, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
+        _allowToolsCommand = ReactiveCommand.CreateFromTask(AllowToolsAndRetryAsync, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
         StopCommand = ReactiveCommand.Create(Stop, this.WhenAnyValue(vm => vm.IsBusy));
         ClearCommand = ReactiveCommand.Create(ClearHistory, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
         NewChatCommand = ReactiveCommand.Create(StartNewChat, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
@@ -325,6 +326,7 @@ public partial class AiChatViewModel : ViewModelBase
 
     // Handed to the latest error bubble only, which is where "Try again" shows.
     private readonly ReactiveCommand<Unit, Unit> _retryCommand;
+    private readonly ReactiveCommand<Unit, Unit> _allowToolsCommand;
 
     public ReactiveCommand<Unit, Unit> SendCommand { get; }
     public ReactiveCommand<Unit, Unit> StopCommand { get; }
@@ -658,6 +660,16 @@ public partial class AiChatViewModel : ViewModelBase
         await SendAsync(text, attachments);
     }
 
+    // The user allows what the provider found (for that installed version) and the question goes again.
+    private async Task AllowToolsAndRetryAsync()
+    {
+        if (IsBusy || _failedTurn?.ToolConsent is not { } toolConsent)
+            return;
+
+        _providerFactory.Create(_settingsRepository.Load(toolConsent.Provider)).AllowTools(toolConsent.Consent);
+        await RetryAsync();
+    }
+
     // Takes the unanswered question and its error out of the conversation and sends the same message again. The composer
     // is left alone: it may already hold the next question.
     private async Task RetryAsync()
@@ -683,6 +695,7 @@ public partial class AiChatViewModel : ViewModelBase
         if (_failedTurn is { } older)
         {
             older.Error.RetryCommand = null;
+            older.Error.AllowToolsCommand = null;
             _failedTurn = null;
         }
 
@@ -711,6 +724,7 @@ public partial class AiChatViewModel : ViewModelBase
         this.RaisePropertyChanged(nameof(HasMessages));
         AiChatMessage? stored = null;
         AiChatMessageViewModel? error = null;
+        (AiProviderType Provider, AiToolConsent Consent)? toolConsent = null;
 
         IsBusy = true;
         _cancellation = new CancellationTokenSource();
@@ -770,6 +784,11 @@ public partial class AiChatViewModel : ViewModelBase
 
                 AddMessage(new AiChatMessage(AiChatRole.Assistant, response.Content, DateTime.UtcNow), persist: true);
             }
+            else if (response.ToolConsent is { } consent)
+            {
+                error = AddError(response.ErrorMessage ?? consent.Summary);
+                toolConsent = (ProviderType, consent);
+            }
             else
             {
                 error = AddError($"{response.ErrorMessage} (Check Preferences > AI Assistant.)");
@@ -795,8 +814,13 @@ public partial class AiChatViewModel : ViewModelBase
             if (error is not null)
             {
                 _redescribeSchema |= redescribeSchema;
-                _failedTurn = new FailedTurn(text, attachments, stored, question, error);
+                _failedTurn = new FailedTurn(text, attachments, stored, question, error, toolConsent);
                 error.RetryCommand = _retryCommand;
+                if (toolConsent is { Consent: var consent })
+                {
+                    error.AllowToolsCommand = _allowToolsCommand;
+                    error.AllowToolsHint = $"Use {consent.Version} with these tools and send the message again. Asked again when the version changes.";
+                }
             }
 
             IsBusy = false;
@@ -970,5 +994,6 @@ public partial class AiChatViewModel : ViewModelBase
         IReadOnlyList<AiAttachmentItem> Attachments,
         AiChatMessage Stored,
         AiChatMessageViewModel Question,
-        AiChatMessageViewModel Error);
+        AiChatMessageViewModel Error,
+        (AiProviderType Provider, AiToolConsent Consent)? ToolConsent = null);
 }

@@ -8,7 +8,8 @@ namespace DataDeveloper.Data.Ai.Codex;
 
 /// <summary>
 /// Stands in for the model server while the app checks Codex: Codex sends it the request it would send the vendor,
-/// tools included, and gets a short answer back. It listens on the loopback only, for one check.
+/// tools included, and gets a short answer back, or the tool call the check asks for. It listens on the loopback only,
+/// for one check.
 /// </summary>
 internal sealed class CodexCheckModelServer : IAsyncDisposable
 {
@@ -19,10 +20,16 @@ internal sealed class CodexCheckModelServer : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource<JsonObject> _firstRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task _acceptLoop;
+    private readonly Func<JsonObject, JsonObject?>? _respond;
+    private readonly List<JsonObject> _requests = [];
     private int _answers;
 
-    public CodexCheckModelServer()
+    /// <param name="respond">
+    /// Picks the output item of the answer to a request (a tool call, say); null, or no function, answers "OK".
+    /// </param>
+    public CodexCheckModelServer(Func<JsonObject, JsonObject?>? respond = null)
     {
+        _respond = respond;
         _listener.Start();
         _acceptLoop = AcceptAsync();
     }
@@ -31,6 +38,16 @@ internal sealed class CodexCheckModelServer : IAsyncDisposable
 
     /// <summary>The first request for a model answer.</summary>
     public Task<JsonObject> FirstRequest => _firstRequest.Task;
+
+    /// <summary>Every request for a model answer so far, in order.</summary>
+    public IReadOnlyList<JsonObject> Requests
+    {
+        get
+        {
+            lock (_requests)
+                return _requests.ToList();
+        }
+    }
 
     private async Task AcceptAsync()
     {
@@ -78,11 +95,17 @@ internal sealed class CodexCheckModelServer : IAsyncDisposable
                     read += count;
                 }
 
+                JsonObject? item = null;
                 if (JsonNode.Parse(body) is JsonObject request)
+                {
+                    lock (_requests)
+                        _requests.Add(request);
                     _firstRequest.TrySetResult(request);
+                    item = _respond?.Invoke(request);
+                }
 
                 var number = Interlocked.Increment(ref _answers);
-                await WriteAsync(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + Answer(number), timeout.Token);
+                await WriteAsync(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + Answer(number, item), timeout.Token);
             }
             catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException or JsonException or FormatException)
             {
@@ -91,7 +114,7 @@ internal sealed class CodexCheckModelServer : IAsyncDisposable
     }
 
     // A finished answer in the Responses API streaming format.
-    private static string Answer(int number)
+    private static string Answer(int number, JsonObject? item)
     {
         var events = new JsonObject[]
         {
@@ -99,7 +122,7 @@ internal sealed class CodexCheckModelServer : IAsyncDisposable
             new()
             {
                 ["type"] = "response.output_item.done",
-                ["item"] = new JsonObject
+                ["item"] = item?.DeepClone() ?? new JsonObject
                 {
                     ["type"] = "message", ["role"] = "assistant", ["id"] = $"message-{number}",
                     ["content"] = new JsonArray(new JsonObject { ["type"] = "output_text", ["text"] = "OK" })

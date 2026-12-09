@@ -83,6 +83,36 @@ public class AiProviderContractTests : IDisposable
     }
 
     [Fact]
+    public async Task Lockdown_FindingsTheUserMayAllowComeWithTheConsentAndStillSendNothing()
+    {
+        var provider = CreateProvider();
+        var consent = new AiToolConsent("key", "Fake 2.0", ["new_tool: does something.", "view_image: reads images."]);
+        provider.Lockdown = () => AiLockdownStatus.NeedsConsent(consent);
+
+        var availability = await provider.CheckAvailabilityAsync();
+        var response = await provider.SendMessageAsync(new AiChatRequest("hi"));
+
+        Assert.False(availability.IsAvailable);
+        Assert.Same(consent, availability.ToolConsent);
+        Assert.False(response.Success);
+        Assert.Same(consent, response.ToolConsent);
+        Assert.Contains("- new_tool: does something.\n- view_image: reads images.", response.ErrorMessage);
+        Assert.Contains("allow this version", response.ErrorMessage);
+        Assert.DoesNotContain("Fake is not being used", response.ErrorMessage);
+        Assert.Empty(provider.Exchanges);
+    }
+
+    [Fact]
+    public async Task Lockdown_AnUnconfirmedProviderOffersNoConsent()
+    {
+        var provider = CreateProvider();
+        provider.Lockdown = () => AiLockdownStatus.Unconfirmed("no folder");
+
+        Assert.Null((await provider.CheckAvailabilityAsync()).ToolConsent);
+        Assert.Null((await provider.SendMessageAsync(new AiChatRequest("hi"))).ToolConsent);
+    }
+
+    [Fact]
     public async Task Lockdown_AFailureWhileVerifyingAlsoBlocksTheProvider()
     {
         var provider = CreateProvider();

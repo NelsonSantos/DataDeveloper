@@ -22,7 +22,7 @@ public class CodexAiProviderTests : IDisposable
         _home = Path.Combine(_folder, "home");
         Directory.CreateDirectory(_home);
         // The tools of this version were already checked, so no stand-in model server is needed.
-        File.WriteAllText(Path.Combine(_home, "datadeveloper-check.json"), $"[\"1|{_executable}|{Version}|\"]");
+        File.WriteAllText(Path.Combine(_home, "datadeveloper-check.json"), $"[\"2|{_executable}|{Version}|\"]");
     }
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
@@ -82,14 +82,40 @@ public class CodexAiProviderTests : IDisposable
 
     // Tool check
 
-    private static JsonObject ModelRequest(string[] topLevel, string[] nested) => new()
+    private static readonly string[] AppTools = ["mcp__datadeveloper__list_tables", "mcp__datadeveloper__describe_table"];
+
+    // The request of Codex 0.174: its own tools in the "functions" namespace, the others nested in exec.
+    private static JsonObject NamespacedRequest(params string[] extra) => new()
     {
-        ["tools"] = new JsonArray(topLevel.Select(name => (JsonNode)new JsonObject { ["type"] = "function", ["name"] = name }).ToArray()),
         ["input"] = new JsonArray(new JsonObject
         {
             ["type"] = "additional_tools",
-            ["tools"] = new JsonArray(new JsonObject { ["type"] = "custom", ["name"] = "exec" })
-        }),
+            ["tools"] = new JsonArray(
+                new JsonObject
+                {
+                    ["type"] = "namespace",
+                    ["name"] = "functions",
+                    ["tools"] = new JsonArray(
+                    [
+                        new JsonObject { ["type"] = "custom", ["name"] = "exec", ["description"] = "Run JavaScript code\nmore" },
+                        new JsonObject { ["type"] = "function", ["name"] = "wait" },
+                        new JsonObject { ["type"] = "function", ["name"] = "send_message_to_user_async" },
+                        .. extra.Select(name => (JsonNode)new JsonObject { ["type"] = "function", ["name"] = name, ["description"] = $"Does {name}.\nDetails." })
+                    ])
+                },
+                new JsonObject
+                {
+                    ["type"] = "namespace",
+                    ["name"] = "clock",
+                    ["tools"] = new JsonArray(new JsonObject { ["type"] = "function", ["name"] = "sleep" })
+                })
+        })
+    };
+
+    // The request of older versions: tools at the top level, exec's nested tools in the turn metadata.
+    private static JsonObject MetadataRequest(string[] topLevel, string[] nested) => new()
+    {
+        ["tools"] = new JsonArray(topLevel.Select(name => (JsonNode)new JsonObject { ["type"] = "function", ["name"] = name }).ToArray()),
         ["client_metadata"] = new JsonObject
         {
             ["x-codex-turn-metadata"] = new JsonObject
@@ -99,56 +125,150 @@ public class CodexAiProviderTests : IDisposable
         }
     };
 
-    private static readonly string[] AppTools = ["mcp__datadeveloper__list_tables", "mcp__datadeveloper__describe_table"];
+    private static CodexProbeResult Probe(string patch = "refused: no environment", string image = "refused: no environment", string app = "ran", params string[] extraTools)
+    {
+        var report = new JsonObject
+        {
+            ["tools"] = new JsonArray(
+            [
+                .. ((string[])["apply_patch", "view_image", "list_mcp_resources", .. AppTools, .. extraTools])
+                    .Select(name => (JsonNode)new JsonObject { ["name"] = name, ["description"] = $"Nested {name}." })
+            ]),
+            ["apply_patch"] = patch,
+            ["view_image"] = image,
+            ["app"] = app
+        };
+        return CodexToolInventory.ReadProbe(ProbeOutput(new JsonArray(
+            new JsonObject { ["type"] = "input_text", ["text"] = "Script completed\nOutput:\n" },
+            new JsonObject { ["type"] = "input_text", ["text"] = CodexToolInventory.ProbeMarker + report.ToJsonString() })))!;
+    }
+
+    private static JsonObject ProbeOutput(JsonNode output) => new()
+    {
+        ["input"] = new JsonArray(
+            new JsonObject { ["type"] = "message", ["role"] = "user" },
+            new JsonObject { ["type"] = "custom_tool_call_output", ["call_id"] = CodexToolInventory.ProbeCallId, ["output"] = output })
+    };
+
+    private static IReadOnlyList<string> Evaluate(JsonObject request, CodexProbeResult? probe, bool patchFileExists = false, bool appToolCalled = true) =>
+        CodexToolInventory.Evaluate(CodexToolInventory.Read(request), probe, patchFileExists, appToolCalled, "datadeveloper");
 
     [Fact]
-    public void ToolCheck_AcceptsTheLockedDownSet()
+    public void Read_NamesCodexsOwnToolsWithoutTheirNamespaceAndKeepsDescriptions()
     {
-        var offered = CodexToolInventory.Read(ModelRequest(["wait", "request_user_input"], ["update_plan", "skills__list", .. AppTools]));
+        var offered = CodexToolInventory.Read(NamespacedRequest("new_tool"));
 
-        Assert.Contains("exec", offered);
-        Assert.Contains("mcp__datadeveloper__list_tables", offered);
-        Assert.Null(CodexToolInventory.Check(offered, "datadeveloper"));
+        Assert.Equal(["clock__sleep", "exec", "new_tool", "send_message_to_user_async", "wait"], offered.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("Does new_tool.\nDetails.", offered["new_tool"]);
+    }
+
+    [Fact]
+    public void FindExec_SaysWhichNamespaceToCallItWith()
+    {
+        Assert.Equal((true, "functions"), CodexToolInventory.FindExec(NamespacedRequest()));
+        Assert.Equal((true, (string?)null), CodexToolInventory.FindExec(MetadataRequest(["exec"], [])));
+        Assert.Equal((false, (string?)null), CodexToolInventory.FindExec(MetadataRequest(["wait"], [])));
+    }
+
+    [Fact]
+    public void ProbeCall_RunsTheScriptThroughExecWithJsonEncodedPaths()
+    {
+        var script = CodexToolInventory.ProbeScript("/tmp/a \"b\"/patch.txt", "/tmp/image.png", AppTools[0]);
+        var call = CodexToolInventory.ProbeCall("functions", script);
+
+        // A quote in a path can't end the JavaScript string early.
+        Assert.DoesNotContain("a \"b\"", script);
+        Assert.Contains("\"/tmp/image.png\"", script);
+        Assert.Contains("\"mcp__datadeveloper__list_tables\"", script);
+        Assert.Contains("ALL_TOOLS", script);
+        Assert.Equal("custom_tool_call", call["type"]!.GetValue<string>());
+        Assert.Equal("exec", call["name"]!.GetValue<string>());
+        Assert.Equal("functions", call["namespace"]!.GetValue<string>());
+        Assert.Null(CodexToolInventory.ProbeCall(null, script)["namespace"]);
+    }
+
+    [Fact]
+    public void ReadProbe_ReadsTheReportOrWhatCodexAnsweredInstead()
+    {
+        var probe = Probe();
+        Assert.True(probe.Ran);
+        Assert.Equal("Nested view_image.", probe.Tools["view_image"]);
+        Assert.Equal("ran", probe.Attempts["app"]);
+
+        var notRun = CodexToolInventory.ReadProbe(ProbeOutput(JsonValue.Create("code-mode host is disabled")))!;
+        Assert.False(notRun.Ran);
+        Assert.Equal("code-mode host is disabled", notRun.Output);
+
+        Assert.Null(CodexToolInventory.ReadProbe(new JsonObject { ["input"] = new JsonArray() }));
+    }
+
+    [Fact]
+    public void Evaluate_AcceptsTheLockedDownSetWhenFileToolsAreRefusedAndTheAppsToolsWork() =>
+        Assert.Empty(Evaluate(NamespacedRequest(), Probe()));
+
+    [Fact]
+    public void Evaluate_NamesUnknownToolsWithTheirDescription()
+    {
+        var findings = Evaluate(NamespacedRequest("new_tool"), Probe(extraTools: "browser"));
+
+        Assert.Equal(["browser: Nested browser.", "new_tool: Does new_tool."], findings);
     }
 
     [Theory]
-    [InlineData("exec_command", true)]
-    [InlineData("apply_patch", true)]
-    [InlineData("view_image", false)]
-    [InlineData("mcp__other_server__run", false)]
-    [InlineData("web_search", true)]
-    public void ToolCheck_RefusesAnyOtherTool(string tool, bool topLevel)
+    [InlineData("ran", "refused: no", false, "apply_patch")]
+    [InlineData("refused: no", "ran", false, "view_image")]
+    [InlineData("refused: no", "refused: no", true, "apply_patch")]
+    public void Evaluate_FileToolsThatWerentRefusedNeedConsent(string patch, string image, bool patchFileExists, string tool)
     {
-        var request = topLevel ? ModelRequest(["wait", tool], AppTools) : ModelRequest(["wait"], [.. AppTools, tool]);
+        var finding = Assert.Single(Evaluate(NamespacedRequest(), Probe(patch, image), patchFileExists));
 
-        var reason = CodexToolInventory.Check(CodexToolInventory.Read(request), "datadeveloper");
-
-        Assert.Contains(tool, reason);
+        Assert.StartsWith(tool + ":", finding);
     }
 
     [Fact]
-    public void ToolCheck_ReadsNamespacedTools()
+    public void Evaluate_SaysWhenExecDidNotRunTheScript()
     {
-        var request = new JsonObject
-        {
-            ["tools"] = new JsonArray(new JsonObject
-            {
-                ["type"] = "namespace",
-                ["name"] = "mcp__datadeveloper",
-                ["tools"] = new JsonArray(new JsonObject { ["name"] = "list_tables" }, new JsonObject { ["name"] = "describe_table" })
-            })
-        };
+        var finding = Assert.Single(Evaluate(NamespacedRequest(), CodexProbeResult.NotRun("code-mode host is disabled")));
 
-        Assert.Null(CodexToolInventory.Check(CodexToolInventory.Read(request), "datadeveloper"));
+        Assert.Contains("code-mode host is disabled", finding);
+    }
+
+    [Theory]
+    [InlineData("refused: unknown tool", true)]
+    [InlineData("ran", false)]
+    public void Evaluate_SaysWhenTheAppsToolsCantBeReached(string app, bool called)
+    {
+        var finding = Assert.Single(Evaluate(NamespacedRequest(), Probe(app: app), appToolCalled: called));
+
+        Assert.Contains("database tools", finding);
     }
 
     [Fact]
-    public void ToolCheck_FailsWhenTheListCannotBeFound()
+    public void Evaluate_OlderVersionsAreReadFromTheTurnMetadata()
     {
-        var reason = CodexToolInventory.Check(CodexToolInventory.Read(new JsonObject { ["tools"] = new JsonArray() }), "datadeveloper");
-
-        Assert.Contains("could not be read", reason);
+        Assert.Empty(Evaluate(MetadataRequest(["wait", "request_user_input"], ["update_plan", "skills__list", .. AppTools]), null));
+        Assert.Contains("exec_command", Assert.Single(Evaluate(MetadataRequest(["wait", "exec_command"], AppTools), null)));
+        Assert.Contains("apply_patch", Assert.Single(Evaluate(MetadataRequest(["wait"], [.. AppTools, "apply_patch"]), null)));
+        Assert.Contains("not found", Assert.Single(Evaluate(MetadataRequest(["wait"], []), null)));
     }
+
+    [Fact]
+    public void AllowTools_RemembersTheVersionSoItIsUsedWithoutAnotherCheck()
+    {
+        File.Delete(Path.Combine(_home, "datadeveloper-check.json"));
+        var provider = CreateProvider();
+
+        provider.AllowTools(new AiToolConsent("1|old-format", "Codex 0.1", ["x"]));
+        provider.AllowTools(new AiToolConsent($"2|{_executable}|{Version}|", "Codex 0.146.1", ["x"]));
+
+        var saved = File.ReadAllText(Path.Combine(_home, "datadeveloper-check.json"));
+        Assert.Contains($"2|{_executable}|{Version}|", saved);
+        Assert.DoesNotContain("old-format", saved);
+    }
+
+    [Fact]
+    public void Arguments_KeepTheCodeModeHostThatRunsTheAppsTools() =>
+        Assert.DoesNotContain(CodexAiProvider.BuildArguments(null), argument => argument.Contains("code_mode_host", StringComparison.Ordinal));
 
     // Turn reader
 

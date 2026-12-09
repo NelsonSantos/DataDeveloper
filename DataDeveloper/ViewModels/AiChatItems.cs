@@ -72,6 +72,15 @@ public sealed partial class AiChatMessageViewModel : ViewModelBase
 
     /// <summary>Sends the failed question again; set only on the error that ended the latest call.</summary>
     [Reactive] private ReactiveCommand<Unit, Unit>? _retryCommand;
+
+    /// <summary>
+    /// Allows what the provider could not confirm is blocked and sends the question again; set only on the error that
+    /// ended the latest call, when that error was the provider asking for it.
+    /// </summary>
+    [Reactive] private ReactiveCommand<Unit, Unit>? _allowToolsCommand;
+
+    /// <summary>What allowing means, shown on the button's tooltip.</summary>
+    [Reactive] private string? _allowToolsHint;
 }
 
 /// <summary>One usage window of the account ("Session (5h)") as listed in the usage popover.</summary>
