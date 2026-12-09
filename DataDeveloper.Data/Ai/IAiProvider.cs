@@ -32,6 +32,13 @@ public interface IAiProvider
         Task.FromResult<IReadOnlyList<AiRateLimit>?>(null);
 
     /// <summary>
+    /// The account the CLI is signed in as, read without sending anything to a model; null when the provider can't read
+    /// it or the read failed, which says nothing about whether the user is signed in.
+    /// </summary>
+    Task<AiAccountInfo?> ReadAccountAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<AiAccountInfo?>(null);
+
+    /// <summary>
     /// Records that the user allows what <paramref name="consent"/> describes, so the provider is used with that
     /// installed version from now on. No-op for providers that never ask.
     /// </summary>

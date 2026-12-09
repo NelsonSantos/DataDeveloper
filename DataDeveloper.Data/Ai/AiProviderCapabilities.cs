@@ -47,6 +47,9 @@ public sealed record AiProviderCapabilities
     /// <summary>The account's usage windows can be read without sending a message (<see cref="IAiProvider.ReadRateLimitsAsync"/>).</summary>
     public bool ReadsRateLimits { get; init; }
 
+    /// <summary>The signed-in account and its plan can be read without sending a message (<see cref="IAiProvider.ReadAccountAsync"/>).</summary>
+    public bool ReadsAccount { get; init; }
+
     /// <summary>The vendor's page that shows the account's usage, when there is one.</summary>
     public Uri? UsagePage { get; init; }
 

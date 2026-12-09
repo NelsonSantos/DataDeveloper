@@ -37,6 +37,7 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
         ],
         ListsModels = true,
         ReadsRateLimits = true,
+        ReadsAccount = true,
         DefaultModel = DefaultModelId,
         ModelIdExample = "claude-sonnet-5-5",
         SupportsSignIn = true,
@@ -74,6 +75,35 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
 
     public override async Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
         await AskCliAsync(["initialize"], cancellationToken) is { } result ? ReadModels(result) : null;
+
+    /// <summary>The account from <c>claude auth status</c>; null when the command fails or answers with something else.</summary>
+    public override async Task<AiAccountInfo?> ReadAccountAsync(CancellationToken cancellationToken = default)
+    {
+        if (Locate() is not { } executable)
+            return null;
+
+        try
+        {
+            var result = await RunAsync(executable, ["auth", "status"], null, ControlTimeout, cancellationToken);
+
+            // A CLI that is not signed in answers with a failing exit code, but still with the JSON.
+            return result.Started && !result.TimedOut ? ReadAccount(result.StandardOutput) : null;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The account of a <c>claude auth status</c> answer; null when it is not the expected JSON.</summary>
+    internal static AiAccountInfo? ReadAccount(string output)
+    {
+        if (TryParseObject(output.Trim()) is not { } status || status["loggedIn"] is not JsonValue loggedIn ||
+            !loggedIn.TryGetValue<bool>(out var signedIn))
+            return null;
+
+        return signedIn ? new AiAccountInfo(true, Text(status["email"]), Text(status["subscriptionType"])) : new AiAccountInfo(false);
+    }
 
     /// <summary>
     /// The 5 hour and weekly windows from the CLI's <c>get_usage</c> request. That request is not documented, so only

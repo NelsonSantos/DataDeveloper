@@ -502,6 +502,164 @@ public class AiProviderChoiceTests : IDisposable
         Assert.Equal(["deep-2"], preferences.ModelSuggestions);
     }
 
+    // Provider pages
+
+    private PreferencesViewModel PreferencesWithTheFakeInstalled()
+    {
+        var executable = Path.Combine(_folder, "fake-cli");
+        File.WriteAllText(executable, string.Empty);
+        _settings.Save(new AiProviderSettings { ProviderType = Other, ExecutablePath = executable });
+        return new PreferencesViewModel(_settings, _factory);
+    }
+
+    private static AiProviderEntryViewModel EntryOf(PreferencesViewModel preferences, AiProviderType providerType) =>
+        preferences.Entries.Single(entry => entry.Info.ProviderType == providerType);
+
+    [Fact]
+    public async Task Preferences_ListEveryProviderWithTheStateOfItsCli()
+    {
+        _factory.Fake.Account = new AiAccountInfo(true, "someone@example.com", "plus");
+        var preferences = PreferencesWithTheFakeInstalled();
+        await preferences.InitialRead;
+
+        Assert.Equal([AiProviderType.ClaudeCode, Other], preferences.Entries.Select(entry => entry.Info.ProviderType));
+        Assert.Equal(AiProviderState.Ready, EntryOf(preferences, Other).State);
+        Assert.Equal("Ready", EntryOf(preferences, Other).StateText);
+        Assert.False(EntryOf(preferences, Other).NeedsAttention);
+    }
+
+    [Fact]
+    public async Task Preferences_ShowAProviderWhoseCliIsNotInstalled()
+    {
+        var preferences = new PreferencesViewModel(_settings, _factory);
+        await preferences.InitialRead;
+
+        var entry = EntryOf(preferences, Other);
+        Assert.Equal(AiProviderState.NotInstalled, entry.State);
+        Assert.True(entry.NeedsAttention);
+
+        preferences.SelectedProvider = entry.Info;
+        Assert.Contains("was not found", preferences.StateDetail);
+        Assert.Empty(preferences.AccountText);
+    }
+
+    [Fact]
+    public async Task Preferences_ShowAProviderThatIsNotSignedIn()
+    {
+        _factory.Fake.Account = new AiAccountInfo(false);
+        var preferences = PreferencesWithTheFakeInstalled();
+        await preferences.InitialRead;
+
+        preferences.SelectedProvider = EntryOf(preferences, Other).Info;
+
+        Assert.Equal(AiProviderState.NotSignedIn, EntryOf(preferences, Other).State);
+        Assert.Contains("not signed in", preferences.StateDetail);
+        Assert.False(preferences.HasUsage);
+    }
+
+    [Fact]
+    public async Task Preferences_ShowAProviderTheCheckRefusesAndOneWaitingForApproval()
+    {
+        _factory.Fake.Availability = new AiProviderAvailability(false, null, null, "its restrictions could not be confirmed");
+        var preferences = PreferencesWithTheFakeInstalled();
+        await preferences.InitialRead;
+
+        Assert.Equal(AiProviderState.Refused, EntryOf(preferences, Other).State);
+        preferences.SelectedProvider = EntryOf(preferences, Other).Info;
+        Assert.Equal("its restrictions could not be confirmed", preferences.StateDetail);
+
+        var consent = new AiToolConsent("k", "Fake 1", ["tool: does something"]);
+        _factory.Fake.Availability = new AiProviderAvailability(false, null, null, "needs approval", consent);
+        await preferences.ReadProviderAsync(EntryOf(preferences, Other));
+
+        Assert.Equal(AiProviderState.NeedsApproval, EntryOf(preferences, Other).State);
+    }
+
+    [Fact]
+    public async Task Preferences_ShowTheAccountAndTheUsageOfTheSelectedProvider()
+    {
+        _factory.Fake.Account = new AiAccountInfo(true, "someone@example.com", "plus");
+        var preferences = PreferencesWithTheFakeInstalled();
+        await preferences.InitialRead;
+
+        preferences.SelectedProvider = EntryOf(preferences, Other).Info;
+
+        Assert.Equal("someone@example.com \u00B7 Plus plan", preferences.AccountText);
+        Assert.True(preferences.HasUsage);
+        var bar = Assert.Single(preferences.UsageBars);
+        Assert.Equal("Session (5h)", bar.Label);
+        Assert.Equal(1, bar.Percent);
+        Assert.True(bar.HasPercent);
+
+        // Another provider's page doesn't show the first one's account.
+        preferences.SelectedProvider = EntryOf(preferences, AiProviderType.ClaudeCode).Info;
+        Assert.Empty(preferences.AccountText);
+    }
+
+    [Fact]
+    public async Task Preferences_SelectingInTheListShowsThePageAndKeepsTheEdits()
+    {
+        var preferences = PreferencesWithTheFakeInstalled();
+        await preferences.InitialRead;
+
+        preferences.Model = "opus";
+        preferences.SelectedEntry = EntryOf(preferences, Other);
+
+        Assert.Equal(Other, preferences.SelectedProvider!.ProviderType);
+        Assert.Equal(FakeProvider.Name, preferences.ProviderName);
+
+        preferences.SelectedEntry = EntryOf(preferences, AiProviderType.ClaudeCode);
+        Assert.Equal("opus", preferences.Model);
+    }
+
+    [Fact]
+    public void Preferences_DescribeTheAccount()
+    {
+        Assert.Equal("someone@example.com \u00B7 Pro plan", PreferencesViewModel.DescribeAccount(new AiAccountInfo(true, "someone@example.com", "pro")));
+        Assert.Equal("Signed in", PreferencesViewModel.DescribeAccount(new AiAccountInfo(true)));
+        Assert.Equal(string.Empty, PreferencesViewModel.DescribeAccount(new AiAccountInfo(false, "someone@example.com")));
+        Assert.Equal(string.Empty, PreferencesViewModel.DescribeAccount(null));
+    }
+
+    [Fact]
+    public void UsageBars_ListTheSessionBeforeTheWeekAndWarnWhenAWindowIsClose()
+    {
+        var bars = AiUsageBarItem.From(
+        [
+            new AiRateLimit("allowed", null, "seven_day", UsedPercent: 40),
+            new AiRateLimit("allowed", null, "five_hour", UsedPercent: 95),
+            new AiRateLimit("allowed", null, "other_window")
+        ], DateTime.Now);
+
+        Assert.Equal(["Session (5h)", "Weekly", "other window"], bars.Select(bar => bar.Label));
+        Assert.Equal([true, false, false], bars.Select(bar => bar.NeedsAttention));
+        Assert.Equal([true, true, false], bars.Select(bar => bar.HasPercent));
+    }
+
+    [Fact]
+    public async Task ClaudeReadsTheAccountFromTheAuthStatus()
+    {
+        var runner = new FixedRunner(0, """{"loggedIn":true,"authMethod":"claude.ai","email":"someone@example.com","subscriptionType":"pro"}""");
+        var executable = Path.Combine(_folder, "claude");
+
+        var account = await new ClaudeCodeAiProvider(runner, new AiProviderSettings { ExecutablePath = executable }).ReadAccountAsync();
+
+        Assert.Equal(new AiAccountInfo(true, "someone@example.com", "pro"), account);
+        Assert.Equal(["auth", "status"], runner.Requests.Single().Arguments);
+    }
+
+    [Theory]
+    [InlineData("""{"loggedIn":false,"authMethod":"none"}""", false)]
+    [InlineData("not json", null)]
+    [InlineData("""{"other":1}""", null)]
+    public void ClaudeAccount_NotSignedInOrUnreadable(string output, bool? signedIn)
+    {
+        var account = ClaudeCodeAiProvider.ReadAccount(output);
+
+        Assert.Equal(signedIn, account?.SignedIn);
+        Assert.Null(account?.Account);
+    }
+
     private sealed class TwoProviderFactory(string sessionsRoot) : AiProviderFactoryService(new NeverRunner(), sessionsRoot)
     {
         public ScriptedRunner Runner { get; } = new();
@@ -576,6 +734,13 @@ public class AiProviderChoiceTests : IDisposable
 
         public int LimitReads { get; private set; }
 
+        /// <summary>What the fake CLI says about its account; null means it can't be read.</summary>
+        public AiAccountInfo? Account { get; set; }
+
+        public AiProviderAvailability Availability { get; set; } = new(true, null, null, null);
+
+        public Task<AiAccountInfo?> ReadAccountAsync(CancellationToken cancellationToken = default) => Task.FromResult(Account);
+
         public Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default)
         {
             LimitReads++;
@@ -591,7 +756,7 @@ public class AiProviderChoiceTests : IDisposable
         public AiProviderCapabilities Capabilities => ProviderCapabilities;
 
         public Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new AiProviderAvailability(true, null, null, null));
+            Task.FromResult(Availability);
 
         public Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default)
         {
@@ -640,6 +805,17 @@ public class AiProviderChoiceTests : IDisposable
 
         public Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(_answers.Dequeue());
+    }
+
+    private sealed class FixedRunner(int exitCode, string output) : ICliProcessRunner
+    {
+        public List<CliProcessRequest> Requests { get; } = [];
+
+        public Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(new CliProcessResult(true, exitCode, output, string.Empty, false));
+        }
     }
 
     private sealed class NeverRunner : ICliProcessRunner

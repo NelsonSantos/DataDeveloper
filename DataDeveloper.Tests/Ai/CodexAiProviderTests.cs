@@ -651,4 +651,17 @@ public class CodexAiProviderTests : IDisposable
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
+
+    [Fact]
+    public void Account_ReadFromTheAccountAnswer()
+    {
+        var signedIn = CodexAiProvider.ReadAccount(JsonNode.Parse("""{"account":{"type":"chatgpt","email":"someone@example.com","planType":"plus"},"requiresOpenaiAuth":true}"""));
+        var signedOut = CodexAiProvider.ReadAccount(JsonNode.Parse("""{"account":null,"requiresOpenaiAuth":true}"""));
+        var unknown = CodexAiProvider.ReadAccount(JsonNode.Parse("""{"account":null,"requiresOpenaiAuth":false}"""));
+
+        Assert.Equal(new AiAccountInfo(true, "someone@example.com", "plus"), signedIn);
+        Assert.Equal(new AiAccountInfo(false), signedOut);
+        Assert.Null(unknown);
+        Assert.Null(CodexAiProvider.ReadAccount(null));
+    }
 }

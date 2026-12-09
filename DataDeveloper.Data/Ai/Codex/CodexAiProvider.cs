@@ -65,6 +65,7 @@ public sealed class CodexAiProvider : CliAiProviderBase
         CommandName = "codex",
         ListsModels = true,
         ReadsRateLimits = true,
+        ReadsAccount = true,
         ModelIdExample = "gpt-5.6-luna",
         SupportsSignIn = true,
         Sessions = AiSessionSupport.ProviderAssignedId,
@@ -446,6 +447,41 @@ public sealed class CodexAiProvider : CliAiProviderBase
 
             return options.Count > 0 ? (IReadOnlyList<AiModelOption>)options : null;
         }, cancellationToken);
+
+    /// <summary>
+    /// The account from <c>account/read</c>; "not signed in" when the app's Codex folder has none. Null without that
+    /// folder or when the app server can't be asked.
+    /// </summary>
+    public override async Task<AiAccountInfo?> ReadAccountAsync(CancellationToken cancellationToken = default)
+    {
+        if (_home is null || Locate() is not { } executable)
+            return null;
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(AskTimeout);
+            await using var process = StartInteractive(executable, BuildArguments(null));
+            var client = new CodexAppServerClient(process);
+            await client.InitializeAsync(limit.Token);
+            return ReadAccount(await client.RequestAsync("account/read", new JsonObject(), limit.Token));
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The account of an <c>account/read</c> answer; null when it has neither an account nor the sign-in flag.</summary>
+    internal static AiAccountInfo? ReadAccount(JsonNode? result)
+    {
+        if (result?["account"] is JsonObject account)
+            return new AiAccountInfo(true, account["email"]?.GetValue<string>(), account["planType"]?.GetValue<string>());
+
+        return result?["requiresOpenaiAuth"] is JsonValue required && required.TryGetValue<bool>(out var needsSignIn) && needsSignIn
+            ? new AiAccountInfo(false)
+            : null;
+    }
 
     /// <summary>
     /// The account's usage windows from <c>account/rateLimits/read</c>. Nothing is sent to a model. Null without the
