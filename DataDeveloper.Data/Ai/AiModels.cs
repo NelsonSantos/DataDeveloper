@@ -88,6 +88,12 @@ public sealed record AiRateLimit(string Status, DateTime? ResetsAtUtc, string? W
     public bool IsAllowed => string.Equals(Status, "allowed", StringComparison.OrdinalIgnoreCase);
 }
 
+/// <summary>Who the CLI is signed in as, read without sending anything to a model.</summary>
+/// <param name="SignedIn">False when the CLI has no signed-in account.</param>
+/// <param name="Account">What identifies the account, usually an e-mail address; shown only on this machine.</param>
+/// <param name="Plan">The subscription plan as the vendor names it, such as "pro" or "plus".</param>
+public sealed record AiAccountInfo(bool SignedIn, string? Account = null, string? Plan = null);
+
 /// <param name="SessionId">The id of the session the call used, reported by providers that choose it.</param>
 public sealed record AiChatResponse(
     bool Success,

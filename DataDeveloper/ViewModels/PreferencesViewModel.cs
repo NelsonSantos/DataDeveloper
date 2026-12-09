@@ -2,6 +2,7 @@ using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Collections.ObjectModel;
 using System.Reactive;
 using System.Reactive.Linq;
 using System.Threading;
@@ -29,6 +30,11 @@ public partial class PreferencesViewModel : ViewModelBase
     private readonly Dictionary<AiProviderType, AiProviderSettings> _drafts = [];
     private AiProviderType _providerType = AiProviderType.ClaudeCode;
 
+    // What was read from each CLI while the dialog is open: the account and the usage windows of the page, and the
+    // state shown in the list.
+    private readonly Dictionary<AiProviderType, AiAccountInfo?> _accounts = [];
+    private readonly Dictionary<AiProviderType, IReadOnlyList<AiRateLimit>> _limits = [];
+
     // Parameterless constructor is only for the XAML designer.
     public PreferencesViewModel()
     {
@@ -49,13 +55,21 @@ public partial class PreferencesViewModel : ViewModelBase
         _modelCatalog = modelCatalog;
 
         Providers = providerFactory.SupportedProviders;
+        Entries = Providers.Select(provider => new AiProviderEntryViewModel(provider)).ToList();
         foreach (var provider in Providers)
             _drafts[provider.ProviderType] = settingsRepository.Load(provider.ProviderType);
 
         var chosen = settingsRepository.LoadDefaultProvider();
         _defaultProvider = Providers.FirstOrDefault(provider => provider.ProviderType == chosen) ?? Providers[0];
         _selectedProvider = _defaultProvider;
+        _selectedEntry = Entries.First(entry => entry.Info == _selectedProvider);
         ShowProvider(_selectedProvider);
+
+        // The list and the page show the same provider.
+        this.WhenAnyValue(vm => vm.SelectedEntry).Skip(1).Where(entry => entry is not null)
+            .Subscribe(entry => SelectedProvider = entry!.Info);
+        this.WhenAnyValue(vm => vm.SelectedProvider).Skip(1).Where(provider => provider is not null)
+            .Subscribe(provider => SelectedEntry = Entries.First(entry => entry.Info == provider));
 
         this.WhenAnyValue(vm => vm.SelectedProvider).Skip(1).Subscribe(provider =>
         {
@@ -69,7 +83,29 @@ public partial class PreferencesViewModel : ViewModelBase
         TestCommand = ReactiveCommand.CreateFromTask(TestAsync, idle);
         SignInCommand = ReactiveCommand.CreateFromTask(SignInAsync, idle);
         AllowToolsCommand = ReactiveCommand.CreateFromTask(AllowToolsAsync, idle);
+
+        InitialRead = ReadAllProvidersAsync();
     }
+
+    /// <summary>The providers with their state, for the list; the page shows the selected one.</summary>
+    public IReadOnlyList<AiProviderEntryViewModel> Entries { get; } = [];
+
+    [Reactive] private AiProviderEntryViewModel? _selectedEntry;
+
+    /// <summary>The account and plan the selected provider's CLI is signed in as; empty when unknown.</summary>
+    [Reactive] private string _accountText = string.Empty;
+
+    /// <summary>Why the selected provider is not ready, as the CLI or the check said it.</summary>
+    [Reactive] private string _stateDetail = string.Empty;
+
+    [Reactive] private bool _reportsUsage;
+    [Reactive] private bool _hasUsage;
+
+    /// <summary>The usage windows of the selected provider's account.</summary>
+    public ObservableCollection<AiUsageBarItem> UsageBars { get; } = [];
+
+    /// <summary>Completes when every provider's state was read for the first time.</summary>
+    public Task InitialRead { get; } = Task.CompletedTask;
 
     /// <summary>The providers whose settings can be edited; the dialog lets the user pick one when there are several.</summary>
     public IReadOnlyList<AiProviderInfo> Providers { get; } = [];
@@ -122,6 +158,8 @@ public partial class PreferencesViewModel : ViewModelBase
         TimeoutSeconds = settings.TimeoutSeconds;
         ProviderName = provider.DisplayName;
         SupportsSignIn = provider.Capabilities.SupportsSignIn;
+        ReportsUsage = provider.Capabilities.ReadsRateLimits;
+        ShowRead(provider.ProviderType);
         ShowModelSuggestions(provider.ProviderType);
         _ = RefreshModelSuggestionsAsync(provider.ProviderType, force: false);
         DetectedPath = CliExecutableLocator.Locate(provider.Capabilities.CommandName) ?? "not found";
@@ -222,6 +260,111 @@ public partial class PreferencesViewModel : ViewModelBase
         }
     }
 
+    private async Task ReadAllProvidersAsync()
+    {
+        // The selected one first, so its page fills in before the others'.
+        foreach (var entry in Entries.OrderBy(entry => entry.Info == SelectedProvider ? 0 : 1))
+            await ReadProviderAsync(entry);
+    }
+
+    /// <summary>
+    /// Reads the provider's account, whether the check lets it be used and its usage windows, from the settings being
+    /// edited, and shows them in the list and (for the selected provider) on the page. Never throws.
+    /// </summary>
+    public async Task ReadProviderAsync(AiProviderEntryViewModel entry)
+    {
+        if (_providerFactory is null)
+            return;
+
+        var providerType = entry.Info.ProviderType;
+        entry.State = AiProviderState.Checking;
+        entry.Detail = string.Empty;
+        ShowRead(providerType);
+
+        var settings = DraftOf(providerType);
+        if (CliExecutableLocator.Locate(entry.Info.Capabilities.CommandName, settings.ExecutablePath) is null)
+        {
+            _accounts.Remove(providerType);
+            _limits.Remove(providerType);
+            entry.State = AiProviderState.NotInstalled;
+            entry.Detail = $"{entry.Info.DisplayName} was not found. Set its path above or install it.";
+            ShowRead(providerType);
+            return;
+        }
+
+        try
+        {
+            var provider = _providerFactory.Create(settings);
+            var account = await provider.ReadAccountAsync();
+            _accounts[providerType] = account;
+
+            if (account is { SignedIn: false })
+            {
+                _limits.Remove(providerType);
+                entry.State = AiProviderState.NotSignedIn;
+                entry.Detail = $"{entry.Info.DisplayName} is not signed in. Use Sign in.";
+            }
+            else
+            {
+                var availability = await provider.CheckAvailabilityAsync();
+                if (availability.IsAvailable)
+                {
+                    entry.State = AiProviderState.Ready;
+                    _limits[providerType] = await provider.ReadRateLimitsAsync() ?? [];
+                }
+                else
+                {
+                    _limits.Remove(providerType);
+                    entry.State = availability.ToolConsent is not null ? AiProviderState.NeedsApproval : AiProviderState.Refused;
+                    entry.Detail = availability.Detail ?? $"{entry.Info.DisplayName} is not available.";
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            entry.State = AiProviderState.Refused;
+            entry.Detail = exception.Message;
+        }
+
+        ShowRead(providerType);
+    }
+
+    // Shows what was read for the provider, when it is the one on the page.
+    private void ShowRead(AiProviderType providerType)
+    {
+        if (providerType != _providerType)
+            return;
+
+        var entry = Entries.FirstOrDefault(candidate => candidate.Info.ProviderType == providerType);
+        StateDetail = entry?.State is AiProviderState.Checking or AiProviderState.Ready ? string.Empty : entry?.Detail ?? string.Empty;
+        AccountText = DescribeAccount(_accounts.GetValueOrDefault(providerType));
+
+        UsageBars.Clear();
+        if (_limits.TryGetValue(providerType, out var limits))
+            foreach (var bar in AiUsageBarItem.From(limits, DateTime.Now))
+                UsageBars.Add(bar);
+
+        HasUsage = UsageBars.Count > 0;
+    }
+
+    internal static string DescribeAccount(AiAccountInfo? account)
+    {
+        if (account is not { SignedIn: true })
+            return string.Empty;
+
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(account.Account))
+            parts.Add(account.Account!);
+        if (!string.IsNullOrWhiteSpace(account.Plan))
+            parts.Add($"{char.ToUpperInvariant(account.Plan![0])}{account.Plan[1..]} plan");
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : "Signed in";
+    }
+
+    // The settings being edited: the page's fields for the provider on the page, the kept edits for the others.
+    private AiProviderSettings DraftOf(AiProviderType providerType) =>
+        providerType == _providerType ? BuildSettings() : _drafts[providerType];
+
     private void SetToolConsent(AiToolConsent? consent)
     {
         _toolConsent = consent;
@@ -281,6 +424,8 @@ public partial class PreferencesViewModel : ViewModelBase
         finally
         {
             IsBusy = false;
+            if (SelectedEntry is { } entry)
+                await ReadProviderAsync(entry);
         }
     }
 }
