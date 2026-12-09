@@ -24,7 +24,7 @@ public sealed class CodexAiProvider : CliAiProviderBase
     private const string CheckProviderName = "datadeveloper_check";
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ForgetTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan ListModelsTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan AskTimeout = TimeSpan.FromSeconds(30);
     private const int MaxModelPages = 5;
     private static readonly ConcurrentDictionary<string, bool> CheckedVersions = new(StringComparer.Ordinal);
 
@@ -55,6 +55,7 @@ public sealed class CodexAiProvider : CliAiProviderBase
     {
         CommandName = "codex",
         ListsModels = true,
+        ReadsRateLimits = true,
         ModelIdExample = "gpt-5.6-luna",
         SupportsSignIn = true,
         Sessions = AiSessionSupport.ProviderAssignedId,
@@ -341,23 +342,9 @@ public sealed class CodexAiProvider : CliAiProviderBase
     /// The models the signed-in account may use, from <c>model/list</c>. Nothing is sent to a model. Null without the
     /// app's Codex folder or a sign-in (Codex then lists only a fallback model), or when the list can't be read.
     /// </summary>
-    public override async Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default)
-    {
-        if (_home is null || Locate() is not { } executable)
-            return null;
-
-        try
+    public override Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
+        AskSignedInAsync(async (client, token) =>
         {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(ListModelsTimeout);
-            await using var process = StartInteractive(executable, BuildArguments(null));
-            var client = new CodexAppServerClient(process);
-            await client.InitializeAsync(limit.Token);
-
-            var account = await client.RequestAsync("account/read", new JsonObject(), limit.Token);
-            if (account?["account"] is not JsonObject)
-                return null;
-
             var options = new List<AiModelOption>();
             string? cursor = null;
             for (var page = 0; page < MaxModelPages; page++)
@@ -366,19 +353,54 @@ public sealed class CodexAiProvider : CliAiProviderBase
                 if (cursor is not null)
                     parameters["cursor"] = cursor;
 
-                var result = await client.RequestAsync("model/list", parameters, limit.Token) as JsonObject;
+                var result = await client.RequestAsync("model/list", parameters, token) as JsonObject;
                 foreach (var option in ReadModels(result))
                 {
                     if (!options.Any(known => known.Id.Equals(option.Id, StringComparison.OrdinalIgnoreCase)))
                         options.Add(option);
                 }
 
-                cursor = result?["nextCursor"] is JsonValue next && next.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
+                cursor = Text(result?["nextCursor"]);
                 if (cursor is null)
                     break;
             }
 
-            return options.Count > 0 ? options : null;
+            return options.Count > 0 ? (IReadOnlyList<AiModelOption>)options : null;
+        }, cancellationToken);
+
+    /// <summary>
+    /// The account's usage windows from <c>account/rateLimits/read</c>. Nothing is sent to a model. Null without the
+    /// app's Codex folder or a sign-in, or when they can't be read.
+    /// </summary>
+    public override Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default) =>
+        AskSignedInAsync(async (client, token) =>
+        {
+            var result = await client.RequestAsync("account/rateLimits/read", new JsonObject(), token);
+            return result?["rateLimits"] is JsonObject snapshot && CodexTurnReader.ReadRateLimits(snapshot) is { Count: > 0 } limits
+                ? limits
+                : null;
+        }, cancellationToken);
+
+    /// <summary>
+    /// Starts the app server only to ask it something about the account. Null without the app's Codex folder or a
+    /// sign-in, or when anything fails.
+    /// </summary>
+    private async Task<T?> AskSignedInAsync<T>(Func<CodexAppServerClient, CancellationToken, Task<T?>> ask, CancellationToken cancellationToken)
+        where T : class
+    {
+        if (_home is null || Locate() is not { } executable)
+            return null;
+
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(AskTimeout);
+            await using var process = StartInteractive(executable, BuildArguments(null));
+            var client = new CodexAppServerClient(process);
+            await client.InitializeAsync(limit.Token);
+
+            var account = await client.RequestAsync("account/read", new JsonObject(), limit.Token);
+            return account?["account"] is JsonObject ? await ask(client, limit.Token) : null;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
         {

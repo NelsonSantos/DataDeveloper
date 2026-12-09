@@ -121,6 +121,11 @@ public partial class App : Application
             var settings = provider.GetRequiredService<IAiSettingsRepository>();
             return new AiModelCatalog(provider.GetRequiredService<AiProviderFactoryService>(), settings.Load);
         });
+        services.AddSingleton(provider =>
+        {
+            var settings = provider.GetRequiredService<IAiSettingsRepository>();
+            return new AiRateLimitMonitor(provider.GetRequiredService<AiProviderFactoryService>(), settings.Load);
+        });
         services.AddSingleton<IAiChatHistoryRepository, SqliteAiChatHistoryRepository>();
         services.AddSingleton<IAiConnectionCleanup, AiConnectionCleanup>();
         services.AddTransient<PreferencesViewModel>();

@@ -47,6 +47,9 @@ public abstract class CliAiProviderBase : IAiProvider
     public virtual Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AiModelOption>?>(null);
 
+    public virtual Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AiRateLimit>?>(null);
+
     public virtual void ForgetSession(AiSession session)
     {
     }

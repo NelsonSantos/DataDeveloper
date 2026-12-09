@@ -644,7 +644,8 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
             contextBuilder,
             ServiceProvider.GetService<AiToolServer>(),
             new AiMetadataTools(schemaSource),
-            ServiceProvider.GetService<AiModelCatalog>())
+            ServiceProvider.GetService<AiModelCatalog>(),
+            ServiceProvider.GetService<AiRateLimitMonitor>())
         {
             CurrentQueryProvider = selectionOnly =>
             {

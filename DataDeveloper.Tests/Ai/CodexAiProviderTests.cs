@@ -403,7 +403,34 @@ public class CodexAiProviderTests : IDisposable
     }
 
     [Fact]
-    public void Capabilities_SayTheModelsAreListed() => Assert.True(CodexAiProvider.ProviderCapabilities.ListsModels);
+    public async Task ReadRateLimits_ReadsTheAccountsWindowsWithoutATurn()
+    {
+        var limits = await CreateProvider().ReadRateLimitsAsync();
+
+        Assert.Equal(
+            [
+                new AiRateLimit("allowed", DateTimeOffset.FromUnixTimeSeconds(1796690701).UtcDateTime, "five_hour", UsedPercent: 12),
+                new AiRateLimit("limit_reached", DateTimeOffset.FromUnixTimeSeconds(1797049967).UtcDateTime, "seven_day", UsedPercent: 100)
+            ],
+            limits);
+        Assert.DoesNotContain(_runner.Started.Single().Written, line => line.Contains("turn/start") || line.Contains("thread/start"));
+    }
+
+    [Fact]
+    public async Task ReadRateLimits_WithoutASignInReadsNothing()
+    {
+        _runner.SignedIn = false;
+
+        Assert.Null(await CreateProvider().ReadRateLimitsAsync());
+        Assert.DoesNotContain(_runner.Started.Single().Written, line => line.Contains("rateLimits"));
+    }
+
+    [Fact]
+    public void Capabilities_SayTheModelsAndUsageAreRead()
+    {
+        Assert.True(CodexAiProvider.ProviderCapabilities.ListsModels);
+        Assert.True(CodexAiProvider.ProviderCapabilities.ReadsRateLimits);
+    }
 
     /// <summary>Answers --version and plays a small <c>codex app-server</c>.</summary>
     private sealed class AppServerRunner : ICliProcessRunner
@@ -442,6 +469,11 @@ public class CodexAiProviderTests : IDisposable
                     [$$$"""{"id":{{{id}}},"error":{"code":-32600,"message":"no rollout found for thread id {{{parameters["threadId"]}}}"}}"""],
                 "thread/resume" => [Result("""{"thread":{"id":"resumed"},"model":"gpt-x"}""")],
                 "thread/delete" => [Result("{}")],
+                "account/rateLimits/read" => [Result("""
+                    {"rateLimits":{"limitId":"codex","primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1796690701},
+                      "secondary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1797049967}},
+                     "rateLimitsByLimitId":{}}
+                    """)],
                 "model/list" when parameters?["cursor"] is null => [Result("""
                     {"data":[
                       {"id":"a","model":"gpt-a","displayName":"GPT A","description":"Quick","hidden":false},

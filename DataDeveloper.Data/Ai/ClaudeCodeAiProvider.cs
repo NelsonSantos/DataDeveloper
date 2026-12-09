@@ -36,6 +36,7 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
             new("haiku", "Haiku (latest)", IsAlias: true)
         ],
         ListsModels = true,
+        ReadsRateLimits = true,
         DefaultModel = DefaultModelId,
         ModelIdExample = "claude-sonnet-5-5",
         SupportsSignIn = true,
@@ -47,13 +48,13 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
         SupportsAppTools = true
     };
 
-    private static readonly TimeSpan ListModelsTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ControlTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// Starts the CLI only to ask for its models: the same restrictions as a chat, no session, and no message, so no
-    /// model runs.
+    /// Starts the CLI only to ask it something (its models, its usage): the same restrictions as a chat, no session, and
+    /// no message, so no model runs.
     /// </summary>
-    internal static IReadOnlyList<string> ListModelsArguments { get; } =
+    internal static IReadOnlyList<string> ControlArguments { get; } =
     [
         "-p",
         "--input-format", "stream-json",
@@ -71,7 +72,21 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
 
     protected override IReadOnlyList<string>? LoginArguments => ["auth", "login", "--claudeai"];
 
-    public override async Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default)
+    public override async Task<IReadOnlyList<AiModelOption>?> ListModelsAsync(CancellationToken cancellationToken = default) =>
+        await AskCliAsync(["initialize"], cancellationToken) is { } result ? ReadModels(result) : null;
+
+    /// <summary>
+    /// The 5 hour and weekly windows from the CLI's <c>get_usage</c> request. That request is not documented, so only
+    /// those two windows are read, and anything unexpected leaves the windows to the answers (null).
+    /// </summary>
+    public override async Task<IReadOnlyList<AiRateLimit>?> ReadRateLimitsAsync(CancellationToken cancellationToken = default) =>
+        await AskCliAsync(["initialize", "get_usage"], cancellationToken) is { } result ? ReadUsageLimits(result) : null;
+
+    /// <summary>
+    /// Starts the CLI only to send it control requests, one after the other (no message, so no model runs), and returns
+    /// the answer to the last one; null when any of them fails.
+    /// </summary>
+    private async Task<JsonObject?> AskCliAsync(IReadOnlyList<string> subtypes, CancellationToken cancellationToken)
     {
         if (Locate() is not { } executable)
             return null;
@@ -79,34 +94,74 @@ public sealed class ClaudeCodeAiProvider : OneShotCliAiProviderBase
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(ListModelsTimeout);
-            await using var process = StartInteractive(executable, ListModelsArguments);
-            await process.WriteLineAsync(new JsonObject
-            {
-                ["type"] = "control_request",
-                ["request_id"] = "models",
-                ["request"] = new JsonObject { ["subtype"] = "initialize" }
-            }.ToJsonString(), limit.Token);
+            limit.CancelAfter(ControlTimeout);
+            await using var process = StartInteractive(executable, ControlArguments);
 
-            while (await process.ReadLineAsync(limit.Token) is { } line)
+            JsonObject? result = null;
+            foreach (var subtype in subtypes)
             {
-                if (TryParseObject(line) is not { } message ||
-                    Text(message["type"]) != "control_response" ||
-                    message["response"] is not JsonObject response ||
-                    Text(response["request_id"]) != "models")
-                    continue;
+                await process.WriteLineAsync(new JsonObject
+                {
+                    ["type"] = "control_request",
+                    ["request_id"] = subtype,
+                    ["request"] = new JsonObject { ["subtype"] = subtype }
+                }.ToJsonString(), limit.Token);
 
-                return Text(response["subtype"]) == "success" && response["response"] is JsonObject result
-                    ? ReadModels(result)
-                    : null;
+                result = await ReadControlResponseAsync(process, subtype, limit.Token);
+                if (result is null)
+                    return null;
             }
 
-            return null;
+            return result;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException && !cancellationToken.IsCancellationRequested)
         {
             return null;
         }
+    }
+
+    private static async Task<JsonObject?> ReadControlResponseAsync(ICliInteractiveProcess process, string requestId, CancellationToken cancellationToken)
+    {
+        while (await process.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (TryParseObject(line) is not { } message ||
+                Text(message["type"]) != "control_response" ||
+                message["response"] is not JsonObject response ||
+                Text(response["request_id"]) != requestId)
+                continue;
+
+            return Text(response["subtype"]) == "success" && response["response"] is JsonObject result ? result : null;
+        }
+
+        return null;
+    }
+
+    /// <summary>The <c>five_hour</c> and <c>seven_day</c> windows of a <c>get_usage</c> answer; null when it has neither.</summary>
+    internal static IReadOnlyList<AiRateLimit>? ReadUsageLimits(JsonObject usage)
+    {
+        if (usage["rate_limits"] is not JsonObject windows ||
+            usage["rate_limits_available"] is JsonValue available && available.TryGetValue<bool>(out var isAvailable) && !isAvailable)
+            return null;
+
+        var limits = new List<AiRateLimit>();
+        foreach (var type in new[] { "five_hour", "seven_day" })
+        {
+            if (windows[type] is not JsonObject window ||
+                window["utilization"] is not JsonValue value || !value.TryGetValue<double>(out var utilization) ||
+                utilization is < 0 or > 1000)
+                continue;
+
+            var used = (int)Math.Round(utilization, MidpointRounding.AwayFromZero);
+            DateTime? resetsAt = Text(window["resets_at"]) is { } reset &&
+                                 DateTimeOffset.TryParse(reset, System.Globalization.CultureInfo.InvariantCulture,
+                                     System.Globalization.DateTimeStyles.AssumeUniversal, out var at)
+                ? at.UtcDateTime
+                : null;
+            var locked = window["locked_reason"] is JsonValue reason && reason.TryGetValue<string>(out var text) && text.Length > 0;
+            limits.Add(new AiRateLimit(used >= 100 || locked ? "limit_reached" : "allowed", resetsAt, type, UsedPercent: used));
+        }
+
+        return limits.Count > 0 ? limits : null;
     }
 
     /// <summary>
