@@ -95,7 +95,8 @@ public sealed record AiChatResponse(
     string? ErrorMessage = null,
     AiUsage? Usage = null,
     IReadOnlyList<AiRateLimit>? RateLimits = null,
-    string? SessionId = null)
+    string? SessionId = null,
+    AiToolConsent? ToolConsent = null)
 {
     public static AiChatResponse Ok(string content, AiUsage? usage = null, IReadOnlyList<AiRateLimit>? rateLimits = null) =>
         new(true, content, null, usage, rateLimits);
@@ -104,4 +105,10 @@ public sealed record AiChatResponse(
         new(false, string.Empty, errorMessage, null, rateLimits);
 }
 
-public sealed record AiProviderAvailability(bool IsAvailable, string? ExecutablePath, string? Version, string? Detail);
+/// <param name="ToolConsent">Set when the provider is unavailable only until the user allows what it found.</param>
+public sealed record AiProviderAvailability(
+    bool IsAvailable,
+    string? ExecutablePath,
+    string? Version,
+    string? Detail,
+    AiToolConsent? ToolConsent = null);

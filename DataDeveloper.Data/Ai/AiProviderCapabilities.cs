@@ -68,14 +68,16 @@ public sealed record AiToolAccess(string ServerName, Uri Endpoint, string Bearer
 
 /// <summary>
 /// Whether a provider could confirm that the agent's own tools (shell, files, network, the user's MCP servers) are
-/// blocked. A provider that cannot confirm it must not be used.
+/// blocked. A provider that cannot confirm it must not be used, unless the user allows what it found
+/// (<see cref="Consent"/>).
 /// </summary>
 public sealed record AiLockdownStatus
 {
-    private AiLockdownStatus(bool isConfirmed, string? reason)
+    private AiLockdownStatus(bool isConfirmed, string? reason, AiToolConsent? consent)
     {
         IsConfirmed = isConfirmed;
         Reason = reason;
+        Consent = consent;
     }
 
     public bool IsConfirmed { get; }
@@ -83,7 +85,30 @@ public sealed record AiLockdownStatus
     /// <summary>Why the restrictions could not be confirmed; null when they were.</summary>
     public string? Reason { get; }
 
-    public static AiLockdownStatus Confirmed { get; } = new(true, null);
+    /// <summary>What the user may allow so the provider is used anyway; null when that is not possible.</summary>
+    public AiToolConsent? Consent { get; }
 
-    public static AiLockdownStatus Unconfirmed(string reason) => new(false, reason);
+    public static AiLockdownStatus Confirmed { get; } = new(true, null, null);
+
+    public static AiLockdownStatus Unconfirmed(string reason) => new(false, reason, null);
+
+    /// <summary>Unconfirmed, but the user may allow it (see <see cref="IAiProvider.AllowTools"/>).</summary>
+    public static AiLockdownStatus NeedsConsent(AiToolConsent consent) => new(false, consent.Summary, consent);
+}
+
+/// <summary>
+/// What a provider found that the app could not confirm is blocked, for the user to allow or not. Allowing it applies
+/// to that installed version only.
+/// </summary>
+/// <param name="Key">Identifies the installed version and its findings; passed back to <see cref="IAiProvider.AllowTools"/>.</param>
+/// <param name="Version">The CLI version the findings are about.</param>
+/// <param name="Findings">One line per finding, as shown to the user.</param>
+public sealed record AiToolConsent(string Key, string Version, IReadOnlyList<string> Findings)
+{
+    /// <summary>One line for messages: the version and what was found.</summary>
+    public string Summary => $"{Version} has tools the app could not confirm are blocked: " + string.Join(" ", Findings);
+
+    /// <summary>The same, one finding per line, for messages with room for it.</summary>
+    public string Description =>
+        $"{Version} has tools the app could not confirm are blocked:" + string.Concat(Findings.Select(finding => "\n- " + finding));
 }

@@ -95,6 +95,10 @@
                        TextWrapping="Wrap"
                        Foreground="IndianRed"
                        IsVisible="{Binding TestFailed}" />
+            <Button Content="Allow this version" Classes="dialog-button" HorizontalAlignment="Left"
+                    Command="{Binding AllowToolsCommand}"
+                    IsVisible="{Binding CanAllowTools}"
+                    ToolTip.Tip="Use the installed version with the tools listed above. You are asked again when the version changes." />
         </StackPanel>
     </DockPanel>
 </UserControl>
