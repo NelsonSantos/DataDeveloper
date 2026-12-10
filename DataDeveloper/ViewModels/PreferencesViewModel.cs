@@ -98,6 +98,9 @@ public partial class PreferencesViewModel : ViewModelBase
     /// <summary>Why the selected provider is not ready, as the CLI or the check said it.</summary>
     [Reactive] private string _stateDetail = string.Empty;
 
+    /// <summary>What the assistant can and can't do with the selected provider.</summary>
+    [Reactive] private AiAssistantLimitsText _assistantLimits = AiAssistantLimits.For(AiProviderType.ClaudeCode);
+
     [Reactive] private bool _reportsUsage;
     [Reactive] private bool _hasUsage;
 
@@ -159,6 +162,7 @@ public partial class PreferencesViewModel : ViewModelBase
         ProviderName = provider.DisplayName;
         SupportsSignIn = provider.Capabilities.SupportsSignIn;
         ReportsUsage = provider.Capabilities.ReadsRateLimits;
+        AssistantLimits = AiAssistantLimits.For(provider.ProviderType);
         ShowRead(provider.ProviderType);
         ShowModelSuggestions(provider.ProviderType);
         _ = RefreshModelSuggestionsAsync(provider.ProviderType, force: false);

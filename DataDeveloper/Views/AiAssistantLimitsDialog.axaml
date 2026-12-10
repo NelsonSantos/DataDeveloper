@@ -1,0 +1,18 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:DataDeveloper.Views"
+        xmlns:ai="clr-namespace:DataDeveloper.Data.Ai;assembly=DataDeveloper.Data"
+        x:Class="DataDeveloper.Views.AiAssistantLimitsDialog"
+        x:DataType="ai:AiAssistantLimitsText"
+        Title="What the assistant can and can't do"
+        Width="520" Height="600"
+        WindowStartupLocation="CenterOwner" CanResize="False">
+    <DockPanel Margin="16">
+        <Button DockPanel.Dock="Bottom" Content="Close" Classes="dialog-button primary"
+                HorizontalAlignment="Right" Margin="0,16,0,0"
+                IsDefault="True" IsCancel="True" Click="OnCloseClick" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <views:AiAssistantLimitsView Margin="0,0,8,0" />
+        </ScrollViewer>
+    </DockPanel>
+</Window>

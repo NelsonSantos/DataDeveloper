@@ -502,6 +502,43 @@ public class AiProviderChoiceTests : IDisposable
         Assert.Equal(["deep-2"], preferences.ModelSuggestions);
     }
 
+    // What the assistant can and can't do
+
+    [Fact]
+    public void Limits_ExplainEachThingThatIsTurnedOffWithItsReason()
+    {
+        var limits = AiAssistantLimits.For(AiProviderType.ClaudeCode);
+
+        Assert.Contains(limits.Can, text => text.Contains("metadata"));
+        Assert.Contains(limits.Off, item => item.Title == "Web search" && item.Reason.Contains("query written by the model"));
+        Assert.Contains(limits.Off, item => item.Title.StartsWith("Shell"));
+        Assert.All(limits.Off, item => Assert.False(string.IsNullOrWhiteSpace(item.Reason)));
+        Assert.Same(AiAssistantLimits.For(AiProviderType.Codex).Off, limits.Off);
+    }
+
+    [Fact]
+    public void Limits_HaveANoteOnlyWhereTheProviderDiffers()
+    {
+        Assert.True(AiAssistantLimits.For(AiProviderType.ClaudeCode).HasNote);
+        Assert.True(AiAssistantLimits.For(AiProviderType.Codex).HasNote);
+        Assert.NotEqual(AiAssistantLimits.For(AiProviderType.ClaudeCode).Note, AiAssistantLimits.For(AiProviderType.Codex).Note);
+        Assert.False(AiAssistantLimits.For(Other).HasNote);
+    }
+
+    [Fact]
+    public void Limits_FollowTheProviderOfThePreferencesPageAndOfTheChat()
+    {
+        var preferences = new PreferencesViewModel(_settings, _factory);
+        Assert.Equal(AiAssistantLimits.For(AiProviderType.ClaudeCode), preferences.AssistantLimits);
+        preferences.SelectedProvider = preferences.Providers.Single(provider => provider.ProviderType == Other);
+        Assert.Equal(AiAssistantLimits.For(Other), preferences.AssistantLimits);
+
+        var chat = CreateViewModel();
+        Assert.Equal(AiAssistantLimits.For(AiProviderType.ClaudeCode), chat.AssistantLimits);
+        chat.SelectModel(Other, "fast");
+        Assert.Equal(AiAssistantLimits.For(Other), chat.AssistantLimits);
+    }
+
     // Provider pages
 
     private PreferencesViewModel PreferencesWithTheFakeInstalled()

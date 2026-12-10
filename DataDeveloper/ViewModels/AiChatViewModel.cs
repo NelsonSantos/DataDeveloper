@@ -110,7 +110,7 @@ public partial class AiChatViewModel : ViewModelBase
             foreach (var name in new[]
                      {
                          nameof(Provider), nameof(ModelOptions), nameof(ModelLabel), nameof(ModelButtonText), nameof(UsagePage),
-                         nameof(UsageLinkText), nameof(UsageLinkTip), nameof(ReportsRateLimits)
+                         nameof(UsageLinkText), nameof(UsageLinkTip), nameof(ReportsRateLimits), nameof(AssistantLimits)
                      })
                 this.RaisePropertyChanged(name);
             RefreshUsage();
@@ -270,6 +270,9 @@ public partial class AiChatViewModel : ViewModelBase
     public string UsageLinkText => $"Open usage in {Provider.Capabilities.UsagePageName ?? Provider.DisplayName}";
 
     public string UsageLinkTip => $"Your plan's full usage is shown by {Provider.Capabilities.UsagePageName ?? Provider.DisplayName}.";
+
+    /// <summary>What the assistant can and can't do with this chat's provider.</summary>
+    public AiAssistantLimitsText AssistantLimits => AiAssistantLimits.For(ProviderType);
 
     public bool ReportsRateLimits => Provider.Capabilities.ReportsRateLimits;
 
