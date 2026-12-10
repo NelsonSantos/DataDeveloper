@@ -220,6 +220,8 @@ public class AiMetadataToolsTests
         }
         finally
         {
+            // The pool of the app's connections keeps the file open, and Windows does not delete an open file.
+            SqliteConnection.ClearAllPools();
             File.Delete(file);
         }
     }
