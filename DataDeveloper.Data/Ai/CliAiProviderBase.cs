@@ -8,7 +8,7 @@ namespace DataDeveloper.Data.Ai;
 public abstract class CliAiProviderBase : IAiProvider
 {
     private static readonly TimeSpan AvailabilityTimeout = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan SignInTimeout = TimeSpan.FromMinutes(5);
+    protected static readonly TimeSpan SignInTimeout = TimeSpan.FromMinutes(5);
 
     private readonly ICliProcessRunner _runner;
 
@@ -61,6 +61,10 @@ public abstract class CliAiProviderBase : IAiProvider
     {
     }
 
+    /// <summary>What still protects the user when they allow what the check could not confirm.</summary>
+    protected virtual string ConsentAssurance =>
+        "The app still runs it read-only, without the shell or web search, and declines every request to run commands or change files.";
+
     protected virtual IReadOnlyList<string> VersionArguments => ["--version"];
 
     /// <summary>Arguments of the CLI's own sign-in command, or null when it has none.</summary>
@@ -91,7 +95,10 @@ public abstract class CliAiProviderBase : IAiProvider
             : new AiProviderAvailability(false, executable, version, UnconfirmedMessage(lockdown), lockdown.Consent);
     }
 
-    public async Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default)
+    public virtual Task<AiChatResponse> SignInWithCodeAsync(Func<Uri?, CancellationToken, Task<string?>> askForCode,
+        CancellationToken cancellationToken = default) => SignInAsync(cancellationToken);
+
+    public virtual async Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default)
     {
         var loginArguments = LoginArguments;
         if (loginArguments is null)
@@ -174,8 +181,7 @@ public abstract class CliAiProviderBase : IAiProvider
     }
 
     private string UnconfirmedMessage(AiLockdownStatus lockdown) => lockdown.Consent is { } consent
-        ? $"{consent.Description}\nYou can allow this version and use {DisplayName} anyway. The app still runs it read-only, without "
-          + "the shell or web search, and declines every request to run commands or change files."
+        ? $"{consent.Description}\nYou can allow this version and use {DisplayName} anyway. {ConsentAssurance}"
         : $"{DisplayName} is not being used because its restrictions could not be confirmed: {lockdown.Reason}";
 
     protected Task<CliProcessResult> RunAsync(
@@ -229,7 +235,7 @@ public abstract class CliAiProviderBase : IAiProvider
         return workingDirectory;
     }
 
-    private string NotFoundMessage() =>
+    protected string NotFoundMessage() =>
         $"{DisplayName} was not found. Install it, or set its executable path in Preferences.";
 
     protected string DescribeFailure(CliProcessResult result, TimeSpan timeout)

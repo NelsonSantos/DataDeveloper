@@ -1,3 +1,4 @@
+using System.Reactive.Threading.Tasks;
 using DataDeveloper.Data.Ai;
 using DataDeveloper.Data.Enums;
 using DataDeveloper.Data.Models;
@@ -502,6 +503,52 @@ public class AiProviderChoiceTests : IDisposable
         Assert.Equal(["deep-2"], preferences.ModelSuggestions);
     }
 
+    // Sign-ins that end with a code
+
+    [Fact]
+    public async Task Preferences_AskForTheCodeOfASignInAndForgetIt()
+    {
+        _factory.Fake.AsksForACode = true;
+        var preferences = PreferencesWithTheFakeInstalled();
+        await preferences.InitialRead;
+        preferences.SelectedProvider = EntryOf(preferences, Other).Info;
+
+        var signingIn = preferences.SignInCommand.Execute().ToTask();
+        Assert.True(preferences.IsAskingForCode);
+        Assert.Equal("https://accounts.example.test/auth", preferences.SignInLink);
+
+        // Another provider's page doesn't ask for it.
+        preferences.SelectedProvider = EntryOf(preferences, AiProviderType.ClaudeCode).Info;
+        Assert.False(preferences.IsAskingForCode);
+        preferences.SelectedProvider = EntryOf(preferences, Other).Info;
+        Assert.True(preferences.IsAskingForCode);
+
+        preferences.AuthorizationCode = "the-code";
+        await preferences.ConfirmCodeCommand.Execute().ToTask();
+        await signingIn;
+
+        Assert.Equal("the-code", _factory.Fake.ReceivedCode);
+        Assert.False(preferences.IsAskingForCode);
+        Assert.Empty(preferences.AuthorizationCode);
+    }
+
+    [Fact]
+    public async Task Preferences_CancelASignInWaitingForItsCode()
+    {
+        _factory.Fake.AsksForACode = true;
+        var preferences = PreferencesWithTheFakeInstalled();
+        await preferences.InitialRead;
+        preferences.SelectedProvider = EntryOf(preferences, Other).Info;
+
+        var signingIn = preferences.SignInCommand.Execute().ToTask();
+        preferences.CancelSignIn();
+        await signingIn;
+
+        Assert.Null(_factory.Fake.ReceivedCode);
+        Assert.False(preferences.IsAskingForCode);
+        Assert.True(preferences.TestFailed);
+    }
+
     // What the assistant can and can't do
 
     [Fact]
@@ -770,6 +817,19 @@ public class AiProviderChoiceTests : IDisposable
             Task.FromResult(Listed);
 
         public int LimitReads { get; private set; }
+
+        public bool AsksForACode { get; set; }
+        public string? ReceivedCode { get; private set; }
+
+        public async Task<AiChatResponse> SignInWithCodeAsync(Func<Uri?, CancellationToken, Task<string?>> askForCode,
+            CancellationToken cancellationToken = default)
+        {
+            if (!AsksForACode)
+                return AiChatResponse.Ok(string.Empty);
+
+            ReceivedCode = await askForCode(new Uri("https://accounts.example.test/auth"), cancellationToken);
+            return ReceivedCode is null ? AiChatResponse.Fail("cancelled") : AiChatResponse.Ok("Signed in.");
+        }
 
         /// <summary>What the fake CLI says about its account; null means it can't be read.</summary>
         public AiAccountInfo? Account { get; set; }

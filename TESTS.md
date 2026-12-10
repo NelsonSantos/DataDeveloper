@@ -81,6 +81,14 @@ RUN_CODEX_CLI_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.csproj
 - They check the tools the installed version offers the model and run a conversation that is created, resumed and deleted. Each test uses its own temporary Codex folder, so your own `~/.codex` is never read.
 - Run them after updating Codex: if a new version offers a tool the app does not accept, the check fails and the app refuses Codex until the list in `CodexToolInventory` is reviewed.
 
+The Antigravity provider talks to `agy acp`. Its generated files, permission decisions and check are covered by `DataDeveloper.Tests/Ai/AntigravityAiProviderTests.cs`, with a scripted agent. To run the installed, signed-in `agy` instead (this sends a few short real messages, which count against your usage):
+
+```bash
+RUN_ANTIGRAVITY_CLI_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.csproj --filter "FullyQualifiedName~AntigravityCliIntegrationTests"
+```
+
+- They check that a tool asks for permission, call the app's tools, resume the conversation and delete it. Each test uses its own temporary Antigravity folder.
+
 ### SSH tunnel
 
 The compose file also builds and starts an SSH server (`datadeveloper-integration-ssh`, published only on `127.0.0.1:2222`, user `tunnel`). The first start downloads the Alpine base image and the OpenSSH package. To start only what the tunnel tests need, besides the databases:

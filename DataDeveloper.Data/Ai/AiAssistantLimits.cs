@@ -55,6 +55,10 @@ public static class AiAssistantLimits
         AiProviderType.Codex =>
             "Codex runs read-only and answers no request to run commands or change files. The app checks the installed "
             + "version and asks before using one that has a tool it could not confirm is blocked.",
+        AiProviderType.Antigravity =>
+            "Antigravity still shows its tools to the model, so they are blocked when used: each one asks the app for "
+            + "permission and only the database tools are approved. The app checks this with one short message once per "
+            + "installed version.",
         _ => null
     };
 }
