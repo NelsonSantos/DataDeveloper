@@ -13,7 +13,6 @@ using Avalonia.Platform.Storage;
 using Avalonia;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using DataDeveloper.Data.Models;
 using DataDeveloper.Services;
 using DataDeveloper.ViewModels;
 
@@ -377,32 +376,5 @@ public partial class AiChatView : UserControl
     {
         if (command?.CanExecute(null) == true)
             command.Execute(null);
-    }
-
-    private void OnPickObjectsClick(object? sender, RoutedEventArgs e)
-    {
-        if (this.Resources["ObjectPickerFlyout"] is Flyout flyout)
-            flyout.ShowAt(AddButton);
-    }
-
-    private async void OnObjectPickerOpened(object? sender, EventArgs e)
-    {
-        if (_viewModel is null)
-            return;
-
-        if (sender is Flyout { Content: Control content })
-            PreparePopup(content);
-
-        await _viewModel.LoadObjectChoicesAsync();
-    }
-
-    // Clicking a table adds it and keeps the popup open so several can be picked in a row.
-    private void OnObjectSelected(object? sender, SelectionChangedEventArgs e)
-    {
-        if (sender is not ListBox { SelectedItem: DbObjectRef selected } list || _viewModel is null)
-            return;
-
-        _viewModel.AttachObjects([selected]);
-        list.SelectedItem = null;
     }
 }

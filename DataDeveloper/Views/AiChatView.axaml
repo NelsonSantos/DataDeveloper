@@ -4,7 +4,6 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:DataDeveloper.ViewModels"
              xmlns:views="clr-namespace:DataDeveloper.Views"
-             xmlns:models="clr-namespace:DataDeveloper.Data.Models;assembly=DataDeveloper.Data"
              mc:Ignorable="d" d:DesignWidth="360" d:DesignHeight="600"
              MinWidth="360"
              x:Class="DataDeveloper.Views.AiChatView"
@@ -22,21 +21,6 @@
             </StackPanel>
         </Flyout>
 
-        <!-- Table / view picker, shown from the "+" menu. Its content gets the DataContext in code-behind. -->
-        <Flyout x:Key="ObjectPickerFlyout" Placement="TopEdgeAlignedLeft" Opened="OnObjectPickerOpened">
-            <StackPanel Width="300" Spacing="4" x:DataType="vm:AiChatViewModel">
-                <TextBlock Text="Tables and views (click to add)" FontSize="11" Opacity="0.6" />
-                <TextBox Text="{Binding ObjectFilter, Mode=TwoWay}" Watermark="Filter..." />
-                <ListBox x:Name="ObjectList" Height="220" SelectionMode="Single"
-                         ItemsSource="{Binding ObjectChoices}" SelectionChanged="OnObjectSelected">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="models:DbObjectRef">
-                            <TextBlock Text="{Binding QualifiedName}" />
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </StackPanel>
-        </Flyout>
     </UserControl.Resources>
 
     <UserControl.Styles>
@@ -209,9 +193,9 @@
             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Opacity="0.65"
                        Text="Nothing is ever executed on your database: answers contain scripts that you review and run yourself." />
             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Opacity="0.65"
-                       Text="Only the structure of the tables it needs is sent (names, columns, types), never row data. The assistant reads the structure of the tables it needs; use + > Tables / Views to point at specific ones." />
+                       Text="Only the structure of the tables it needs is sent (names, columns, types), never row data. The assistant reads the structure of the tables it needs; name a table in your question to point at it." />
             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Opacity="0.65"
-                       Text="Ask a question, paste an error, or use the + next to the message box to add a file, the current query or tables as context. The + at the top starts a new chat." />
+                       Text="Ask a question, paste an error, or use the + next to the message box to add a file or the current query as context. The + at the top starts a new chat." />
             <Button Content="See what the assistant can and can't do" Classes="dialog-button primary"
                     HorizontalAlignment="Center" Margin="0,8,0,0" Click="OnShowLimitsClick" />
         </StackPanel>
@@ -265,7 +249,7 @@
 
                 <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="4">
                     <Button Grid.Column="0" x:Name="AddButton" Content="+" FontSize="18" Padding="10,5" Classes="small"
-                            ToolTip.Tip="Add context: file, query or tables">
+                            ToolTip.Tip="Add context: file or query">
                         <Button.Flyout>
                             <MenuFlyout Placement="TopEdgeAlignedLeft">
                                 <MenuItem Header="File..." Click="OnAttachFileClick" />
@@ -273,7 +257,6 @@
                                     <MenuItem Header="Whole query" Click="OnAttachWholeQueryClick" />
                                     <MenuItem Header="Selection only" Click="OnAttachSelectionClick" />
                                 </MenuItem>
-                                <MenuItem Header="Tables / Views..." Click="OnPickObjectsClick" />
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>

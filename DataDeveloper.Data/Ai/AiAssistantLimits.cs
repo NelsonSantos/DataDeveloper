@@ -27,7 +27,7 @@ public static class AiAssistantLimits
     public static IReadOnlyList<string> Can { get; } =
     [
         "Read table and column metadata through the app's own tools.",
-        "Answer from the SQL and the objects you attach to the chat."
+        "Answer from the SQL and the files you attach to the chat."
     ];
 
     public static IReadOnlyList<AiLimitItem> Off { get; } =

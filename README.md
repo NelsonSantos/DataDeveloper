@@ -95,7 +95,7 @@ The assistant runs through the vendor's own command line tool. Install at least 
 
 ### What it can see and do
 
-- It reads the structure of the database (table and view names, columns, types, and keys), never row data. The names of tables and views go with the conversation, and the assistant reads the details of the ones it needs. Use **+ > Tables / Views** to point at specific ones.
+- It reads the structure of the database (table and view names, columns, types, and keys), never row data. The names of tables and views go with the conversation, and the assistant reads the details of the ones it needs. Name a table in your question to point at it.
 - What you type or attach (files, the current query, errors) is sent to the vendor of the assistant you chose.
 - Web search, shell, browser, file editing, sub-agents, plugins, hooks, skills, and your own MCP servers are turned off. **See what the assistant can and can't do**, in the chat and in Preferences, explains why.
 - Before using a new version of Codex or Antigravity, the app checks that those restrictions hold. For Antigravity this sends one short message, which uses a little of your quota. When the check cannot confirm something, the app tells you what and asks whether to allow that version.

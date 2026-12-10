@@ -75,21 +75,18 @@ public class AiChatViewModelToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Tools_TheModelReadsTheStructuresItselfExceptWhatWasAttached()
+    public async Task Tools_TheModelReadsTheStructuresItself()
     {
         var provider = new RecordingProvider(appTools: true);
         var viewModel = CreateViewModel(provider);
 
         await viewModel.AskAsync("how many rows does Orders have?");
-        viewModel.AttachObjects([new DbObjectRef(DbObjectKind.Table, null, "Orders")]);
-        await viewModel.AskAsync("sum the amount");
 
         var mentioned = provider.Requests[0];
         Assert.Contains("describe_table", mentioned.SystemPrompt);
         Assert.Contains("Orders", mentioned.SystemPrompt);
         Assert.DoesNotContain("Table Orders:", mentioned.Prompt);
         Assert.DoesNotContain("Table Orders:", mentioned.FreshPrompt);
-        Assert.Contains("Table Orders:", provider.Requests[1].Prompt);
     }
 
     [Theory]

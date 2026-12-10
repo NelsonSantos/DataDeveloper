@@ -45,9 +45,9 @@ public static class AiPromptComposer
     }
 
     /// <summary>What is kept in the chat history for a turn: the typed text plus the names of what was attached.</summary>
-    public static string DescribeForHistory(string userText, IReadOnlyList<AiTextAttachment> attachments, IReadOnlyList<string> objectNames)
+    public static string DescribeForHistory(string userText, IReadOnlyList<AiTextAttachment> attachments)
     {
-        var names = attachments.Select(a => a.Name).Concat(objectNames).ToList();
+        var names = attachments.Select(a => a.Name).ToList();
         return names.Count == 0 ? userText : $"{userText}\n\n(Attached: {string.Join(", ", names)})";
     }
 }
