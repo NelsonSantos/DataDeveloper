@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using DataDeveloper.Data;
 using DataDeveloper.Data.Ai;
+using DataDeveloper.Data.Ai.Mcp;
 using DataDeveloper.Data.Services.Diagram;
 using DataDeveloper.Data.Services.Metadata;
 using DataDeveloper.Data.Enums;
@@ -632,16 +633,19 @@ public partial class TabConnectionViewModel : BaseTabContent, ISchemaNodeLoader
 
     private AiChatViewModel CreateAiChat()
     {
-        var contextBuilder = new AiSqlContextBuilder(
-            new SchemaMetadataAiSchemaSource(new SchemaMetadataService(ConnectionSettings)),
-            ConnectionSettings.DatabaseType);
+        var schemaSource = new SchemaMetadataAiSchemaSource(new SchemaMetadataService(ConnectionSettings));
+        var contextBuilder = new AiSqlContextBuilder(schemaSource, ConnectionSettings.DatabaseType);
 
         var chat = new AiChatViewModel(
             ConnectionSettings,
             ServiceProvider.GetRequiredService<AiProviderFactoryService>(),
             ServiceProvider.GetRequiredService<IAiSettingsRepository>(),
             ServiceProvider.GetRequiredService<IAiChatHistoryRepository>(),
-            contextBuilder)
+            contextBuilder,
+            ServiceProvider.GetService<AiToolServer>(),
+            new AiMetadataTools(schemaSource),
+            ServiceProvider.GetService<AiModelCatalog>(),
+            ServiceProvider.GetService<AiRateLimitMonitor>())
         {
             CurrentQueryProvider = selectionOnly =>
             {

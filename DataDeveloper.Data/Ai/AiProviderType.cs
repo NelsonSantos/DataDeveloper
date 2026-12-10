@@ -15,5 +15,7 @@ public enum AiSessionMode
 
 public enum AiProviderType
 {
-    ClaudeCode = 1
+    ClaudeCode = 1,
+    Codex = 2,
+    Antigravity = 3
 }

@@ -3,6 +3,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:DataDeveloper.ViewModels"
+             xmlns:ai="clr-namespace:DataDeveloper.Data.Ai;assembly=DataDeveloper.Data"
              mc:Ignorable="d" d:DesignWidth="560" d:DesignHeight="440"
              x:Class="DataDeveloper.Views.PreferencesDialogView"
              x:DataType="vm:PreferencesViewModel">
@@ -25,61 +26,149 @@
                     CommandParameter="{Binding RelativeSource={RelativeSource Self}}" />
         </Grid>
 
-        <StackPanel Spacing="12">
+        <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
             <TextBlock Text="AI Assistant" FontSize="16" FontWeight="SemiBold" />
             <TextBlock Text="The assistant runs through the official command line tool already installed and signed in on this machine. No API key is stored by Data Developer."
                        TextWrapping="Wrap"
                        FontSize="12"
                        Opacity="0.8" />
-
-            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" Margin="0,8,0,0">
-                <TextBlock Grid.Row="0" Grid.Column="0" Text="Provider" VerticalAlignment="Center" />
-                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding ProviderName}" VerticalAlignment="Center" />
-
-                <TextBlock Grid.Row="1" Grid.Column="0" Text="Executable path" VerticalAlignment="Center" />
-                <StackPanel Grid.Row="1" Grid.Column="1" Spacing="2">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                        <TextBox Grid.Column="0" Text="{Binding ExecutablePath, Mode=TwoWay}" Watermark="Leave empty to detect automatically" />
-                        <Button Grid.Column="1" Content="Browse..." Classes="dialog-button" Click="OnBrowseExecutableClick" />
-                    </Grid>
-                    <TextBlock FontSize="11" Opacity="0.7" TextTrimming="CharacterEllipsis">
-                        <Run Text="Detected: " /><Run Text="{Binding DetectedPath}" />
-                    </TextBlock>
-                </StackPanel>
-
-                <TextBlock Grid.Row="2" Grid.Column="0" Text="Model" VerticalAlignment="Center" />
-                <ComboBox Grid.Row="2" Grid.Column="1"
-                          HorizontalAlignment="Stretch"
-                          IsEditable="True"
-                          PlaceholderText="CLI default (or type a full model name)"
-                          ItemsSource="{Binding ModelSuggestions}"
-                          Text="{Binding Model, Mode=TwoWay}" />
-
-                <TextBlock Grid.Row="3" Grid.Column="0" Text="Timeout (seconds)" VerticalAlignment="Center" />
-                <NumericUpDown Grid.Row="3" Grid.Column="1"
-                               HorizontalAlignment="Left"
-                               Width="140"
-                               FormatString="0"
-                               Increment="10"
-                               Minimum="{Binding MinTimeoutSeconds}"
-                               Maximum="{Binding MaxTimeoutSeconds}"
-                               Value="{Binding TimeoutSeconds, Mode=TwoWay}" />
-            </Grid>
-
-            <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
-                <Button Content="Test" Classes="dialog-button" Command="{Binding TestCommand}" />
-                <Button Content="Sign in" Classes="dialog-button" Command="{Binding SignInCommand}" />
-                <TextBlock Text="Test sends a short message to check the CLI. Sign in opens the browser to authenticate it."
-                           FontSize="11" Opacity="0.7" VerticalAlignment="Center" TextWrapping="Wrap" />
-            </StackPanel>
-            <TextBlock Text="{Binding TestResult}"
-                       TextWrapping="Wrap"
-                       Foreground="ForestGreen"
-                       IsVisible="{Binding TestSucceeded}" />
-            <TextBlock Text="{Binding TestResult}"
-                       TextWrapping="Wrap"
-                       Foreground="IndianRed"
-                       IsVisible="{Binding TestFailed}" />
         </StackPanel>
+
+        <Grid DockPanel.Dock="Bottom" ColumnDefinitions="216,*" Margin="0,12,0,0"
+              IsVisible="{Binding HasSeveralProviders}">
+            <TextBlock Grid.Column="0" Text="New chats use" VerticalAlignment="Center" />
+            <ComboBox Grid.Column="1" HorizontalAlignment="Left" Width="240"
+                      ItemsSource="{Binding Providers}"
+                      SelectedItem="{Binding DefaultProvider, Mode=TwoWay}"
+                      DisplayMemberBinding="{Binding DisplayName, x:DataType=ai:AiProviderInfo}" />
+        </Grid>
+
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+
+            <!-- The providers and what state each one is in. -->
+            <ListBox Grid.Column="0" Width="200"
+                     IsVisible="{Binding HasSeveralProviders}"
+                     ItemsSource="{Binding Entries}"
+                     SelectedItem="{Binding SelectedEntry, Mode=TwoWay}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AiProviderEntryViewModel">
+                        <StackPanel Spacing="1" Margin="2,3">
+                            <TextBlock Text="{Binding DisplayName}" />
+                            <TextBlock Text="{Binding StateText}" FontSize="11" Opacity="0.75" Classes.attention="{Binding NeedsAttention}">
+                                <TextBlock.Styles>
+                                    <Style Selector="TextBlock.attention">
+                                        <Setter Property="Foreground" Value="IndianRed" />
+                                        <Setter Property="Opacity" Value="1" />
+                                    </Style>
+                                </TextBlock.Styles>
+                            </TextBlock>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <!-- The page of the selected provider. -->
+            <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="12" Margin="0,0,8,0">
+                    <TextBlock Text="{Binding ProviderName}" FontSize="14" FontWeight="SemiBold" />
+
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding SelectedEntry.StateText}" />
+                        <TextBlock Text="{Binding AccountText}" FontSize="12" Opacity="0.8"
+                                   IsVisible="{Binding AccountText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        <TextBlock Text="{Binding StateDetail}" FontSize="12" Foreground="IndianRed" TextWrapping="Wrap"
+                                   IsVisible="{Binding StateDetail, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                    </StackPanel>
+
+                    <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Executable path" VerticalAlignment="Center" />
+                        <StackPanel Grid.Row="0" Grid.Column="1" Spacing="2">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBox Grid.Column="0" Text="{Binding ExecutablePath, Mode=TwoWay}" Watermark="Leave empty to detect automatically" />
+                                <Button Grid.Column="1" Content="Browse..." Classes="dialog-button" Click="OnBrowseExecutableClick" />
+                            </Grid>
+                            <TextBlock FontSize="11" Opacity="0.7" TextTrimming="CharacterEllipsis">
+                                <Run Text="Detected: " /><Run Text="{Binding DetectedPath}" />
+                            </TextBlock>
+                        </StackPanel>
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Model" VerticalAlignment="Center" />
+                        <ComboBox Grid.Row="1" Grid.Column="1"
+                                  HorizontalAlignment="Stretch"
+                                  IsEditable="True"
+                                  PlaceholderText="CLI default (or type a full model name)"
+                                  ItemsSource="{Binding ModelSuggestions}"
+                                  Text="{Binding Model, Mode=TwoWay}" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Timeout (seconds)" VerticalAlignment="Center" />
+                        <NumericUpDown Grid.Row="2" Grid.Column="1"
+                                       HorizontalAlignment="Left"
+                                       Width="140"
+                                       FormatString="0"
+                                       Increment="10"
+                                       Minimum="{Binding MinTimeoutSeconds}"
+                                       Maximum="{Binding MaxTimeoutSeconds}"
+                                       Value="{Binding TimeoutSeconds, Mode=TwoWay}" />
+                    </Grid>
+
+                    <StackPanel Spacing="6" IsVisible="{Binding HasUsage}">
+                        <TextBlock Text="Usage" FontWeight="SemiBold" />
+                        <ItemsControl ItemsSource="{Binding UsageBars}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:AiUsageBarItem">
+                                    <Grid ColumnDefinitions="110,*" RowDefinitions="Auto,Auto" Margin="0,2">
+                                        <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding Label}" VerticalAlignment="Center" />
+                                        <ProgressBar Grid.Row="0" Grid.Column="1" Minimum="0" Maximum="100" Height="8"
+                                                     Value="{Binding Percent}" IsVisible="{Binding HasPercent}" />
+                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Text}" FontSize="11" Opacity="0.75" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <Button Content="See what the assistant can and can't do" Classes="dialog-button primary"
+                            HorizontalAlignment="Left" Click="OnShowLimitsClick" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button Content="Test" Classes="dialog-button" Command="{Binding TestCommand}" />
+                        <Button Content="Sign in" Classes="dialog-button" Command="{Binding SignInCommand}" IsVisible="{Binding SupportsSignIn}" />
+                        <TextBlock Text="Test sends a short message to check the CLI. Sign in opens the browser to authenticate it."
+                                   FontSize="11" Opacity="0.7" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="320" />
+                    </StackPanel>
+                    <!-- Sign-ins that end with a code shown by the browser. -->
+                    <StackPanel Spacing="6" IsVisible="{Binding IsAskingForCode}">
+                        <TextBlock Text="Sign in on the page that opened in your browser, then paste the authorization code here."
+                                   TextWrapping="Wrap" FontSize="12" />
+                        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                            <TextBox Grid.Column="0" Text="{Binding AuthorizationCode, Mode=TwoWay}" Watermark="Paste the authorization code">
+                                <TextBox.KeyBindings>
+                                    <KeyBinding Gesture="Enter" Command="{Binding ConfirmCodeCommand}" />
+                                </TextBox.KeyBindings>
+                            </TextBox>
+                            <Button Grid.Column="1" Content="Confirm" Classes="dialog-button primary" Command="{Binding ConfirmCodeCommand}" />
+                            <Button Grid.Column="2" Content="Cancel sign in" Classes="dialog-button" Command="{Binding CancelCodeCommand}" />
+                        </Grid>
+                        <StackPanel Spacing="2" IsVisible="{Binding SignInLink, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                            <TextBlock Text="If the page did not open, copy this address:" FontSize="11" Opacity="0.7" />
+                            <TextBox Text="{Binding SignInLink, Mode=OneWay}" IsReadOnly="True" FontSize="11" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <SelectableTextBlock Text="{Binding TestResult}"
+                               TextWrapping="Wrap"
+                               Foreground="ForestGreen"
+                               IsVisible="{Binding TestSucceeded}" />
+                    <SelectableTextBlock Text="{Binding TestResult}"
+                               TextWrapping="Wrap"
+                               Foreground="IndianRed"
+                               IsVisible="{Binding TestFailed}" />
+                    <Button Content="Allow this version" Classes="dialog-button" HorizontalAlignment="Left"
+                            Command="{Binding AllowToolsCommand}"
+                            IsVisible="{Binding CanAllowTools}"
+                            ToolTip.Tip="Use the installed version with the tools listed above. You are asked again when the version changes." />
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
     </DockPanel>
 </UserControl>

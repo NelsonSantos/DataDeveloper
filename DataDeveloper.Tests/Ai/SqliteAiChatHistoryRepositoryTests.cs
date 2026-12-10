@@ -162,6 +162,20 @@ public class SqliteAiChatHistoryRepositoryTests : IDisposable
     }
 
     [Fact]
+    public void ProviderSessionId_IsPersistedAndResetByClear()
+    {
+        var repository = CreateRepository();
+        var chat = repository.CreateChat(Guid.NewGuid());
+        Assert.Null(chat.ProviderSessionId);
+
+        repository.SetSessionStarted(chat.Id, true, "thread-1");
+        Assert.Equal("thread-1", CreateRepository().ListChats(chat.ConnectionId).Single().ProviderSessionId);
+
+        repository.Clear(chat.Id);
+        Assert.Null(CreateRepository().ListChats(chat.ConnectionId).Single().ProviderSessionId);
+    }
+
+    [Fact]
     public void Initialization_AddsTheSessionColumnToAnExistingChatTable()
     {
         using (var connection = new SqliteConnection($"Data Source={DatabasePath}"))

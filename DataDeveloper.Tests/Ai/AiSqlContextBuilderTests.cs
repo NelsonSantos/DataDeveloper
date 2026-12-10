@@ -31,7 +31,7 @@ public class AiSqlContextBuilderTests
     {
         var builder = new AiSqlContextBuilder(CreateSource(), DatabaseType.PostgresSql);
 
-        var prompt = await builder.BuildSystemPromptAsync("hello", []);
+        var prompt = await builder.BuildSystemPromptAsync("hello");
 
         Assert.Contains("PostgreSQL", prompt);
         Assert.Contains("dbo.Customers", prompt);
@@ -69,7 +69,7 @@ public class AiSqlContextBuilderTests
         var prompt = await builder.BuildStableSystemPromptAsync();
 
         Assert.Contains("do not guess them", prompt);
-        Assert.Contains("Tables / Views", prompt);
+        Assert.Contains("mention their names", prompt);
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public class AiSqlContextBuilderTests
     {
         var builder = new AiSqlContextBuilder(CreateSource(), DatabaseType.SqlServer);
 
-        var prompt = await builder.BuildSystemPromptAsync("select * from orders o join customers c on c.id = o.customerid", []);
+        var prompt = await builder.BuildSystemPromptAsync("select * from orders o join customers c on c.id = o.customerid");
 
         Assert.Contains("Table dbo.Orders:", prompt);
         Assert.Contains("CustomerId int", prompt);
@@ -88,21 +88,11 @@ public class AiSqlContextBuilderTests
     }
 
     [Fact]
-    public async Task Prompt_AlwaysDescribesExplicitlyAttachedObjects()
-    {
-        var builder = new AiSqlContextBuilder(CreateSource(), DatabaseType.Oracle);
-
-        var prompt = await builder.BuildSystemPromptAsync("nothing relevant", [Table("Orders")]);
-
-        Assert.Contains("Table dbo.Orders:", prompt);
-    }
-
-    [Fact]
     public async Task Prompt_SurvivesAFailingCatalog()
     {
         var builder = new AiSqlContextBuilder(new FakeSource([]) { ListFails = true }, DatabaseType.MySql);
 
-        var prompt = await builder.BuildSystemPromptAsync("x", []);
+        var prompt = await builder.BuildSystemPromptAsync("x");
 
         Assert.Contains("could not be read", prompt);
     }
@@ -127,7 +117,7 @@ public class AiSqlContextBuilderTests
         var objects = Enumerable.Range(1, 40).Select(i => Table($"Table{i}")).ToList();
         var text = string.Join(' ', objects.Select(o => o.Name));
 
-        Assert.Equal(AiSqlContextBuilder.MaxDetailedObjects, AiSqlContextBuilder.SelectDetailed(objects, text, []).Count);
+        Assert.Equal(AiSqlContextBuilder.MaxDetailedObjects, AiSqlContextBuilder.SelectDetailed(objects, text).Count);
     }
 
     private sealed class FakeSource(IReadOnlyList<DbObjectRef> objects) : IAiSchemaSource

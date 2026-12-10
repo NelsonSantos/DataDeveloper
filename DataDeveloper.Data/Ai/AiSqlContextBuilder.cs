@@ -62,14 +62,12 @@ public sealed partial class AiSqlContextBuilder
         _objects ??= (await _source.ListTablesAndViewsAsync(cancellationToken)).OrderBy(o => o.QualifiedName, StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <param name="relevantText">Text whose identifiers pick the objects described in detail (question, failed statement, attachments).</param>
-    /// <param name="explicitObjects">Objects the user attached on purpose; always described.</param>
     public async Task<string> BuildSystemPromptAsync(
         string relevantText,
-        IEnumerable<DbObjectRef> explicitObjects,
         CancellationToken cancellationToken = default)
     {
         var prompt = await BuildStableSystemPromptAsync(cancellationToken);
-        var structure = await BuildStructureContextAsync(relevantText, explicitObjects, null, cancellationToken);
+        var structure = await BuildStructureContextAsync(relevantText, null, cancellationToken);
         return structure.Length == 0 ? prompt : prompt + "\n" + structure;
     }
 
@@ -77,7 +75,14 @@ public sealed partial class AiSqlContextBuilder
     /// The system prompt that does not depend on the message: the dialect, the rules and the list of object names. It only
     /// changes when the schema does, so the CLI can keep reading it from its cache on every call.
     /// </summary>
-    public async Task<string> BuildStableSystemPromptAsync(CancellationToken cancellationToken = default)
+    /// <param name="withTools">
+    /// True when the model can read the structure itself with the app's tools; otherwise it only knows the structures the
+    /// conversation describes.
+    /// </param>
+    public async Task<string> BuildStableSystemPromptAsync(CancellationToken cancellationToken = default) =>
+        await BuildStableSystemPromptAsync(withTools: false, cancellationToken);
+
+    public async Task<string> BuildStableSystemPromptAsync(bool withTools, CancellationToken cancellationToken = default)
     {
         var builder = new StringBuilder();
         // First on purpose: names such as "teste" or "clientes" otherwise pull the answer into their language.
@@ -85,9 +90,17 @@ public sealed partial class AiSqlContextBuilder
         builder.AppendLine();
         builder.AppendLine($"You are an assistant inside Data Developer, a SQL client. The connected database is {DatabaseName(_databaseType)}; write SQL in that dialect.");
         builder.AppendLine("Be concise. Put every SQL script in a ```sql fenced block.");
-        builder.AppendLine("Use only the objects and columns listed below; if you need something that is not listed, say so instead of guessing.");
-        builder.AppendLine("Columns are known only for objects described under \"Structure of the objects relevant to this message\" in the conversation. If the request needs the columns of a table that was never described, do not guess them: ask which tables to use and tell the user to mention their names or add them with + > Tables / Views.");
-        builder.AppendLine("You cannot run anything: the user reviews and runs scripts themselves.");
+        if (withTools)
+        {
+            builder.AppendLine($"Use only objects and columns that exist; never guess a name. The tools {AiToolNames.DescribeTable} and {AiToolNames.ListTables} read the structure of the database: before writing SQL that uses a table or view whose columns the conversation does not describe, call {AiToolNames.DescribeTable} for it, and use {AiToolNames.ListTables} to find an object that is not listed below.");
+            builder.AppendLine("The tools return names, columns and keys only: you cannot read data or run anything. The user reviews and runs scripts themselves.");
+        }
+        else
+        {
+            builder.AppendLine("Use only the objects and columns listed below; if you need something that is not listed, say so instead of guessing.");
+            builder.AppendLine("Columns are known only for objects described under \"Structure of the objects relevant to this message\" in the conversation. If the request needs the columns of a table that was never described, do not guess them: ask which tables to use and tell the user to mention their names.");
+            builder.AppendLine("You cannot run anything: the user reviews and runs scripts themselves.");
+        }
 
         IReadOnlyList<DbObjectRef> objects;
         try
@@ -120,7 +133,6 @@ public sealed partial class AiSqlContextBuilder
     /// </summary>
     public async Task<string> BuildStructureContextAsync(
         string relevantText,
-        IEnumerable<DbObjectRef> explicitObjects,
         ISet<string>? alreadyDescribed,
         CancellationToken cancellationToken = default)
     {
@@ -134,7 +146,7 @@ public sealed partial class AiSqlContextBuilder
             return $"(The database structure could not be read: {exception.Message})";
         }
 
-        var pending = SelectDetailed(objects, relevantText, explicitObjects)
+        var pending = SelectDetailed(objects, relevantText)
             .Where(table => alreadyDescribed is null || !alreadyDescribed.Contains(table.QualifiedName))
             .ToList();
         if (pending.Count == 0)
@@ -167,19 +179,9 @@ public sealed partial class AiSqlContextBuilder
         return described;
     }
 
-    public static IReadOnlyList<DbObjectRef> SelectDetailed(
-        IReadOnlyList<DbObjectRef> objects,
-        string relevantText,
-        IEnumerable<DbObjectRef> explicitObjects)
+    public static IReadOnlyList<DbObjectRef> SelectDetailed(IReadOnlyList<DbObjectRef> objects, string relevantText)
     {
         var selected = new List<DbObjectRef>();
-
-        foreach (var explicitObject in explicitObjects)
-        {
-            var match = objects.FirstOrDefault(o => SameObject(o, explicitObject)) ?? explicitObject;
-            if (!selected.Contains(match))
-                selected.Add(match);
-        }
 
         var words = IdentifierRegex().Matches(relevantText).Select(m => m.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var candidate in objects)
@@ -191,50 +193,59 @@ public sealed partial class AiSqlContextBuilder
                 selected.Add(candidate);
         }
 
-        return selected.Take(MaxDetailedObjects).ToList();
+        return selected;
     }
 
     private async Task<string> DescribeAsync(DbObjectRef table, CancellationToken cancellationToken)
     {
-        var builder = new StringBuilder();
-        builder.AppendLine($"{(table.Kind == DbObjectKind.View ? "View" : "Table")} {table.QualifiedName}:");
-
         try
         {
-            foreach (var column in await _source.GetColumnsAsync(table, cancellationToken))
-            {
-                builder.Append("  - ").Append(column.Name).Append(' ').Append(DescribeType(column));
-                if (column.IsPrimaryKey)
-                    builder.Append(", primary key");
-                if (!column.IsNullable)
-                    builder.Append(", not null");
-                builder.AppendLine();
-            }
-
-            if (table.Kind == DbObjectKind.Table)
-            {
-                var keys = await _source.GetKeysAsync(table, cancellationToken);
-                foreach (var foreignKey in keys.ForeignKeyColumns.GroupBy(k => k.ConstraintName))
-                {
-                    var ordered = foreignKey.OrderBy(k => k.OrdinalPosition).ToList();
-                    var target = ordered[0];
-                    var targetName = string.IsNullOrEmpty(target.ReferencedSchemaName)
-                        ? target.ReferencedTableName
-                        : $"{target.ReferencedSchemaName}.{target.ReferencedTableName}";
-                    builder.AppendLine($"  foreign key ({string.Join(", ", ordered.Select(k => k.ColumnName))}) -> {targetName}({string.Join(", ", ordered.Select(k => k.ReferencedColumnName))})");
-                }
-
-                foreach (var unique in keys.UniqueConstraintColumns.GroupBy(k => k.ConstraintName))
-                    builder.AppendLine($"  unique ({string.Join(", ", unique.OrderBy(k => k.OrdinalPosition).Select(k => k.ColumnName))})");
-            }
+            var columns = await _source.GetColumnsAsync(table, cancellationToken);
+            var keys = table.Kind == DbObjectKind.Table ? await _source.GetKeysAsync(table, cancellationToken) : null;
+            return FormatStructure(table, columns, keys);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            builder.AppendLine($"  (structure could not be read: {exception.Message})");
+            return Header(table) + Environment.NewLine + $"  (structure could not be read: {exception.Message})" + Environment.NewLine;
         }
+    }
+
+    /// <summary>The text that describes one table or view, the same in the prompt and in the answers of the AI tools.</summary>
+    public static string FormatStructure(DbObjectRef table, IEnumerable<ColumnModel> columns, TableKeys? keys)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine(Header(table));
+
+        foreach (var column in columns)
+        {
+            builder.Append("  - ").Append(column.Name).Append(' ').Append(DescribeType(column));
+            if (column.IsPrimaryKey)
+                builder.Append(", primary key");
+            if (!column.IsNullable)
+                builder.Append(", not null");
+            builder.AppendLine();
+        }
+
+        if (keys is null)
+            return builder.ToString();
+
+        foreach (var foreignKey in keys.ForeignKeyColumns.GroupBy(k => k.ConstraintName))
+        {
+            var ordered = foreignKey.OrderBy(k => k.OrdinalPosition).ToList();
+            var target = ordered[0];
+            var targetName = string.IsNullOrEmpty(target.ReferencedSchemaName)
+                ? target.ReferencedTableName
+                : $"{target.ReferencedSchemaName}.{target.ReferencedTableName}";
+            builder.AppendLine($"  foreign key ({string.Join(", ", ordered.Select(k => k.ColumnName))}) -> {targetName}({string.Join(", ", ordered.Select(k => k.ReferencedColumnName))})");
+        }
+
+        foreach (var unique in keys.UniqueConstraintColumns.GroupBy(k => k.ConstraintName))
+            builder.AppendLine($"  unique ({string.Join(", ", unique.OrderBy(k => k.OrdinalPosition).Select(k => k.ColumnName))})");
 
         return builder.ToString();
     }
+
+    private static string Header(DbObjectRef table) => $"{(table.Kind == DbObjectKind.View ? "View" : "Table")} {table.QualifiedName}:";
 
     private static string DescribeType(ColumnModel column)
     {
@@ -243,10 +254,6 @@ public sealed partial class AiSqlContextBuilder
 
         return column.Precision > 0 ? $"{column.DataType}({column.Precision},{column.Scale})" : column.DataType;
     }
-
-    private static bool SameObject(DbObjectRef left, DbObjectRef right) =>
-        string.Equals(left.Name, right.Name, StringComparison.OrdinalIgnoreCase) &&
-        (left.Schema is null || right.Schema is null || string.Equals(left.Schema, right.Schema, StringComparison.OrdinalIgnoreCase));
 
     public static string DatabaseName(DatabaseType type) => type switch
     {

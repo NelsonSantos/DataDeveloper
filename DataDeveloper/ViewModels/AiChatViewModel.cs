@@ -4,11 +4,13 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Reactive;
+using System.Reactive.Concurrency;
 using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DataDeveloper.Core;
 using DataDeveloper.Data.Ai;
+using DataDeveloper.Data.Ai.Mcp;
 using DataDeveloper.Data.Interfaces;
 using DataDeveloper.Data.Models;
 using DataDeveloper.Data.Services;
@@ -31,31 +33,46 @@ public partial class AiChatViewModel : ViewModelBase
     private readonly IAiSettingsRepository _settingsRepository;
     private readonly IAiChatHistoryRepository _historyRepository;
     private readonly AiSqlContextBuilder _contextBuilder;
+    private readonly AiToolServer? _toolServer;
+    private readonly AiMetadataTools? _metadataTools;
     private readonly List<AiChatMessage> _history = [];
     private Guid? _chatId;
     private bool _isApplyingChat;
-    private IReadOnlyList<DbObjectRef> _allObjects = [];
     private CancellationTokenSource? _cancellation;
-    private AiUsage? _sessionUsage;
+    // What this session consumed and the account's usage windows, kept per provider: each has its own account.
+    private readonly Dictionary<AiProviderType, AiUsage> _sessionUsage = [];
     private AiUsage? _lastUsage;
     private bool _sessionStarted;
+    private string? _providerSessionId;
     private bool _redescribeSchema;
     private long? _contextWindow;
-    private readonly Dictionary<string, AiRateLimit> _rateLimits = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<AiProviderType, Dictionary<string, AiRateLimit>> _rateLimits = [];
     private FailedTurn? _failedTurn;
+    private readonly AiModelCatalog? _modelCatalog;
+    private readonly AiRateLimitMonitor? _rateLimitMonitor;
 
     public AiChatViewModel(
         IConnectionSettings connection,
         AiProviderFactoryService providerFactory,
         IAiSettingsRepository settingsRepository,
         IAiChatHistoryRepository historyRepository,
-        AiSqlContextBuilder contextBuilder)
+        AiSqlContextBuilder contextBuilder,
+        AiToolServer? toolServer = null,
+        AiMetadataTools? metadataTools = null,
+        AiModelCatalog? modelCatalog = null,
+        AiRateLimitMonitor? rateLimitMonitor = null)
     {
         _connection = connection;
         _providerFactory = providerFactory;
         _settingsRepository = settingsRepository;
         _historyRepository = historyRepository;
         _contextBuilder = contextBuilder;
+        _toolServer = toolServer;
+        _metadataTools = metadataTools;
+        _modelCatalog = modelCatalog;
+        _rateLimitMonitor = rateLimitMonitor;
+        _providerType = NewChatProvider();
+        _customModelProvider = _providerType;
 
         // The panel opens the connection's most recently active conversation; a new one is created on first use.
         LoadChat(historyRepository.ListChats(connection.Id).FirstOrDefault());
@@ -64,6 +81,7 @@ public partial class AiChatViewModel : ViewModelBase
         var canSend = this.WhenAnyValue(vm => vm.IsBusy, vm => vm.Draft, (busy, draft) => !busy && !string.IsNullOrWhiteSpace(draft));
         SendCommand = ReactiveCommand.CreateFromTask(() => SendFromComposerAsync(Draft), canSend);
         _retryCommand = ReactiveCommand.CreateFromTask(RetryAsync, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
+        _allowToolsCommand = ReactiveCommand.CreateFromTask(AllowToolsAndRetryAsync, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
         StopCommand = ReactiveCommand.Create(Stop, this.WhenAnyValue(vm => vm.IsBusy));
         ClearCommand = ReactiveCommand.Create(ClearHistory, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
         NewChatCommand = ReactiveCommand.Create(StartNewChat, this.WhenAnyValue(vm => vm.IsBusy, busy => !busy));
@@ -73,45 +91,187 @@ public partial class AiChatViewModel : ViewModelBase
         _sendWithModifier = settingsRepository.LoadSendWithModifier();
         this.WhenAnyValue(vm => vm.SendWithModifier).Skip(1).Subscribe(settingsRepository.SaveSendWithModifier);
 
-        this.WhenAnyValue(vm => vm.ObjectFilter).Subscribe(_ => ApplyObjectFilter());
         this.WhenAnyValue(vm => vm.SendWithModifier).Subscribe(_ =>
         {
             this.RaisePropertyChanged(nameof(InputHint));
         });
-        this.WhenAnyValue(vm => vm.Model).Subscribe(_ => this.RaisePropertyChanged(nameof(ModelLabel)));
+        this.WhenAnyValue(vm => vm.Model).Subscribe(_ =>
+        {
+            this.RaisePropertyChanged(nameof(ModelLabel));
+            this.RaisePropertyChanged(nameof(ModelButtonText));
+        });
+        this.WhenAnyValue(vm => vm.CustomModelProvider).Skip(1).Subscribe(_ => this.RaisePropertyChanged(nameof(CustomModelHint)));
+        this.WhenAnyValue(vm => vm.ProviderType).Skip(1).Subscribe(providerType =>
+        {
+            CustomModelProvider = providerType;
+            RefreshRateLimits();
+            foreach (var name in new[]
+                     {
+                         nameof(Provider), nameof(ModelOptions), nameof(ModelLabel), nameof(ModelButtonText), nameof(UsagePage),
+                         nameof(UsageLinkText), nameof(UsageLinkTip), nameof(ReportsRateLimits), nameof(AssistantLimits)
+                     })
+                this.RaisePropertyChanged(name);
+            RefreshUsage();
+        });
         this.WhenAnyValue(vm => vm.Model).Skip(1).Subscribe(model =>
         {
             if (!_isApplyingChat && _chatId is { } chatId)
                 _historyRepository.SetChatModel(chatId, model);
         });
+
+        if (modelCatalog is not null)
+        {
+            SubscribeWeakly(handler => modelCatalog.ModelsChanged += handler, handler => modelCatalog.ModelsChanged -= handler,
+                (chat, providerType) => chat.OnModelsChanged(providerType));
+            RefreshModels();
+        }
+
+        if (rateLimitMonitor is not null)
+        {
+            SubscribeWeakly(handler => rateLimitMonitor.RateLimitsChanged += handler, handler => rateLimitMonitor.RateLimitsChanged -= handler,
+                (chat, providerType) => chat.ApplyReadRateLimits(providerType));
+            foreach (var provider in Providers)
+                ApplyReadRateLimits(provider.ProviderType);
+            RefreshRateLimits();
+        }
     }
 
-    public AiProviderType ProviderType => _providerFactory.SupportedProviders[0].ProviderType;
+    // The catalog and the monitor live as long as the app; a weak reference lets a closed chat go. Their events may
+    // come from any thread, so they are handled on the UI thread.
+    private void SubscribeWeakly(
+        Action<Action<AiProviderType>> subscribe,
+        Action<Action<AiProviderType>> unsubscribe,
+        Action<AiChatViewModel, AiProviderType> handle)
+    {
+        var chat = new WeakReference<AiChatViewModel>(this);
+        Action<AiProviderType>? handler = null;
+        handler = providerType =>
+        {
+            if (chat.TryGetTarget(out var target))
+                RxSchedulers.MainThreadScheduler.Schedule(() => handle(target, providerType));
+            else
+                unsubscribe(handler!);
+        };
+        subscribe(handler);
+    }
+
+    /// <summary>
+    /// Reads the account's usage windows of the chat's provider again when the ones kept are old (or always, with
+    /// <paramref name="force"/>); the usage updates when they arrive.
+    /// </summary>
+    public void RefreshRateLimits(bool force = false)
+    {
+        if (_rateLimitMonitor is not null)
+            _ = _rateLimitMonitor.RefreshAsync(ProviderType, force);
+    }
+
+    // The windows read from the CLI replace those known from answers. Whether extra usage is being used comes only
+    // with answers, so it is kept while the window is the same one.
+    private void ApplyReadRateLimits(AiProviderType providerType)
+    {
+        if (_rateLimitMonitor is null)
+            return;
+
+        var read = _rateLimitMonitor.GetRateLimits(providerType);
+        if (read.Count == 0)
+            return;
+
+        var known = RateLimitsOf(providerType);
+        foreach (var limit in read)
+        {
+            var window = limit.WindowType ?? string.Empty;
+            known[window] = known.TryGetValue(window, out var previous) && previous.IsUsingOverage && previous.ResetsAtUtc == limit.ResetsAtUtc
+                ? limit with { IsUsingOverage = true }
+                : limit;
+        }
+
+        if (providerType == ProviderType)
+            RefreshUsage();
+    }
+
+    /// <summary>Raised on the UI thread when a provider's list of models changed, so the model menu can be rebuilt.</summary>
+    public event Action? ModelListsChanged;
+
+    /// <summary>Reads the providers' lists of models again when the ones kept are old; the menu updates when they arrive.</summary>
+    public void RefreshModels()
+    {
+        if (_modelCatalog is null)
+            return;
+
+        foreach (var provider in Providers)
+            _ = _modelCatalog.RefreshAsync(provider.ProviderType);
+    }
+
+    /// <summary>The models offered for a provider: the list its CLI reported, or the provider's fallback list.</summary>
+    public IReadOnlyList<AiModelOption> ModelsOf(AiProviderType providerType) =>
+        _modelCatalog?.GetModels(providerType) ?? _providerFactory.Describe(providerType).Capabilities.Models;
+
+    private void OnModelsChanged(AiProviderType providerType)
+    {
+        if (providerType == ProviderType)
+        {
+            this.RaisePropertyChanged(nameof(ModelOptions));
+            this.RaisePropertyChanged(nameof(ModelLabel));
+            this.RaisePropertyChanged(nameof(ModelButtonText));
+        }
+
+        ModelListsChanged?.Invoke();
+    }
+
+    /// <summary>The providers the app supports, in the order the model menu offers them.</summary>
+    public IReadOnlyList<AiProviderInfo> Providers => _providerFactory.SupportedProviders;
+
+    /// <summary>The provider of the chat being shown.</summary>
+    public AiProviderInfo Provider => _providerFactory.Describe(ProviderType);
 
     public ObservableCollection<AiChatMessageViewModel> Messages { get; } = [];
     public ObservableCollection<AiAttachmentItem> Attachments { get; } = [];
-    public ObservableCollection<DbObjectRef> ObjectChoices { get; } = [];
 
     /// <summary>The connection's conversations as listed in the picker, most recently active first.</summary>
     public ObservableCollection<AiChatListItem> Chats { get; } = [];
 
     /// <summary>
-    /// Models offered in the picker. The CLI has no command that lists models (and the vendor API needs a key), so this
-    /// is a short list of aliases, which always resolve to the newest model of a family and so never go stale. Any other
-    /// model or pinned version can be typed through "Other model...".
+    /// Models the chat's provider offers in the picker; any other model or pinned version can be typed through
+    /// "Other model...".
     /// </summary>
-    /// <summary>
-    /// The model a chat starts with when neither the chat nor Preferences chose one. The CLI's own default depends on the
-    /// plan (some default to the most expensive family), so the app picks a balanced one instead.
-    /// </summary>
-    public const string DefaultModel = "sonnet";
+    public IReadOnlyList<AiModelOption> ModelOptions => ModelsOf(ProviderType);
 
-    public static IReadOnlyList<AiModelOption> ModelOptions { get; } =
-    [
-        new("opus", "Opus (latest)", IsAlias: true),
-        new("sonnet", "Sonnet (latest)", IsAlias: true),
-        new("haiku", "Haiku (latest)", IsAlias: true)
-    ];
+    /// <summary>The provider "Other model..." was opened for; the typed model is chosen for it.</summary>
+    [Reactive] private AiProviderType _customModelProvider;
+
+    /// <summary>The model id being typed in "Other model...".</summary>
+    [Reactive] private string _customModelText = string.Empty;
+
+    public string CustomModelHint => _providerFactory.Describe(CustomModelProvider).Capabilities.ModelIdExample is { } example
+        ? $"{_providerFactory.Describe(CustomModelProvider).DisplayName} model id (e.g. {example}) or alias"
+        : $"{_providerFactory.Describe(CustomModelProvider).DisplayName} model id or alias";
+
+    /// <summary>Starts typing a model for the provider; the current model is offered when it is the chat's provider.</summary>
+    public void BeginCustomModel(AiProviderType providerType)
+    {
+        CustomModelProvider = providerType;
+        CustomModelText = providerType == ProviderType ? Model?.Trim() ?? string.Empty : string.Empty;
+    }
+
+    /// <summary>
+    /// Chooses the typed model, like a model picked from the menu: for another provider this starts a new chat when the
+    /// current one has messages. An empty text chooses the CLI's default.
+    /// </summary>
+    public void CommitCustomModel() => SelectModel(CustomModelProvider, CustomModelText?.Trim() ?? string.Empty);
+
+    /// <summary>Text of the model button: with several providers it also names the chat's provider.</summary>
+    public string ModelButtonText => Providers.Count > 1 ? $"{Provider.DisplayName} \u00B7 {ModelLabel}" : ModelLabel;
+
+    public Uri? UsagePage => Provider.Capabilities.UsagePage;
+
+    public string UsageLinkText => $"Open usage in {Provider.Capabilities.UsagePageName ?? Provider.DisplayName}";
+
+    public string UsageLinkTip => $"Your plan's full usage is shown by {Provider.Capabilities.UsagePageName ?? Provider.DisplayName}.";
+
+    /// <summary>What the assistant can and can't do with this chat's provider.</summary>
+    public AiAssistantLimitsText AssistantLimits => AiAssistantLimits.For(ProviderType);
+
+    public bool ReportsRateLimits => Provider.Capabilities.ReportsRateLimits;
 
     /// <summary>Text of the model button: the friendly name when the model is known, otherwise the id typed by the user.</summary>
     public string ModelLabel => string.IsNullOrWhiteSpace(Model)
@@ -140,7 +300,7 @@ public partial class AiChatViewModel : ViewModelBase
     [Reactive] private bool _isBusy;
     [Reactive] private string _statusText = string.Empty;
     [Reactive] private string _model = string.Empty;
-    [Reactive] private string _objectFilter = string.Empty;
+    [Reactive] private AiProviderType _providerType;
 
     /// <summary>How full the model's context is for this chat, 0 to 1; drives the ring next to the model button.</summary>
     [Reactive] private double _contextFraction;
@@ -165,6 +325,7 @@ public partial class AiChatViewModel : ViewModelBase
 
     // Handed to the latest error bubble only, which is where "Try again" shows.
     private readonly ReactiveCommand<Unit, Unit> _retryCommand;
+    private readonly ReactiveCommand<Unit, Unit> _allowToolsCommand;
 
     public ReactiveCommand<Unit, Unit> SendCommand { get; }
     public ReactiveCommand<Unit, Unit> StopCommand { get; }
@@ -184,7 +345,7 @@ public partial class AiChatViewModel : ViewModelBase
     public void InvalidateSchema()
     {
         _contextBuilder.Invalidate();
-        _allObjects = [];
+        _metadataTools?.Invalidate();
 
         // Structures the conversation already holds may be out of date now, so the next message describes them again.
         _redescribeSchema = true;
@@ -212,7 +373,7 @@ public partial class AiChatViewModel : ViewModelBase
     }
 
     public AiAttachmentItem CreateTextAttachment(string name, string content) =>
-        new(name, content, null, RemoveAttachment);
+        new(name, content, RemoveAttachment);
 
     public async Task AttachFileAsync(string path)
     {
@@ -239,32 +400,6 @@ public partial class AiChatViewModel : ViewModelBase
         {
             StatusText = exception.Message;
         }
-    }
-
-    public void AttachObjects(IEnumerable<DbObjectRef> objects)
-    {
-        foreach (var databaseObject in objects)
-        {
-            if (Attachments.Any(a => a.DatabaseObject is not null && a.DatabaseObject == databaseObject))
-                continue;
-
-            Attachments.Add(new AiAttachmentItem(databaseObject.QualifiedName, null, databaseObject, RemoveAttachment));
-        }
-    }
-
-    public async Task LoadObjectChoicesAsync()
-    {
-        try
-        {
-            _allObjects = await _contextBuilder.GetObjectsAsync();
-        }
-        catch (Exception exception)
-        {
-            StatusText = $"The database objects could not be listed: {exception.Message}";
-            _allObjects = [];
-        }
-
-        ApplyObjectFilter();
     }
 
     /// <summary>
@@ -298,14 +433,6 @@ public partial class AiChatViewModel : ViewModelBase
 
     private void RemoveAttachment(AiAttachmentItem attachment) => Attachments.Remove(attachment);
 
-    private void ApplyObjectFilter()
-    {
-        var filter = ObjectFilter.Trim();
-        ObjectChoices.Clear();
-        foreach (var item in _allObjects.Where(o => filter.Length == 0 || o.QualifiedName.Contains(filter, StringComparison.OrdinalIgnoreCase)).Take(200))
-            ObjectChoices.Add(item);
-    }
-
     private void Stop() => _cancellation?.Cancel();
 
     /// <summary>Reloads the picker's list; call when it opens so the times and counts are current.</summary>
@@ -314,7 +441,8 @@ public partial class AiChatViewModel : ViewModelBase
         var now = DateTime.UtcNow;
         Chats.Clear();
         foreach (var chat in _historyRepository.ListChats(_connection.Id))
-            Chats.Add(new AiChatListItem(chat, chat.Id == _chatId, now, SwitchToChat, RenameChat, DeleteChat));
+            Chats.Add(new AiChatListItem(chat, chat.Id == _chatId, now, SwitchToChat, RenameChat, DeleteChat,
+                Providers.Count > 1 ? _providerFactory.Describe(chat.ProviderType).DisplayName : null));
     }
 
     // Shows a conversation (null = a brand new one that is only stored when its first question is sent).
@@ -323,10 +451,10 @@ public partial class AiChatViewModel : ViewModelBase
         _isApplyingChat = true;
         _chatId = chat?.Id;
         _sessionStarted = chat?.SessionStarted ?? false;
+        _providerSessionId = chat?.ProviderSessionId;
         ChatTitle = chat?.Title ?? AiChatTitles.Default;
-        Model = !string.IsNullOrWhiteSpace(chat?.Model) ? chat.Model
-            : !string.IsNullOrWhiteSpace(_settingsRepository.Load(ProviderType).Model) ? _settingsRepository.Load(ProviderType).Model!
-            : DefaultModel;
+        ProviderType = chat?.ProviderType ?? NewChatProvider();
+        Model = !string.IsNullOrWhiteSpace(chat?.Model) ? chat.Model : DefaultModelOf(ProviderType);
         _isApplyingChat = false;
 
         _history.Clear();
@@ -350,6 +478,70 @@ public partial class AiChatViewModel : ViewModelBase
 
         this.RaisePropertyChanged(nameof(HasMessages));
     }
+
+    /// <summary>The provider new chats start with: the one chosen in Preferences, or the first the app supports.</summary>
+    private AiProviderType NewChatProvider() =>
+        _settingsRepository.LoadDefaultProvider() is { } chosen && _providerFactory.Find(chosen) is not null
+            ? chosen
+            : _providerFactory.SupportedProviders[0].ProviderType;
+
+    // The model from Preferences, otherwise the provider's own default; empty leaves it to the CLI.
+    private string DefaultModelOf(AiProviderType providerType) =>
+        _settingsRepository.Load(providerType).Model is { Length: > 0 } preferred && !string.IsNullOrWhiteSpace(preferred)
+            ? preferred
+            : _providerFactory.Describe(providerType).Capabilities.DefaultModel ?? string.Empty;
+
+    /// <summary>
+    /// Picks a model, maybe of another provider. A chat with messages stays with its provider, since only that provider
+    /// holds its session: choosing another provider then starts a new chat. An empty chat just changes provider.
+    /// </summary>
+    public void SelectModel(AiProviderType providerType, string modelId)
+    {
+        if (IsBusy)
+            return;
+
+        if (providerType == ProviderType)
+        {
+            Model = modelId;
+            return;
+        }
+
+        if (_providerFactory.Find(providerType) is null)
+            return;
+
+        if (_history.Count > 0)
+        {
+            LoadChat(null);
+            RefreshChats();
+        }
+
+        _isApplyingChat = true;
+        ProviderType = providerType;
+        Model = modelId;
+        _isApplyingChat = false;
+
+        if (_chatId is { } chatId)
+        {
+            // A cleared chat may still hold a session of the previous provider.
+            ForgetCliSession(chatId, _sessionStarted, _providerSessionId, _historyRepository.ListChats(_connection.Id)
+                .FirstOrDefault(chat => chat.Id == chatId)?.ProviderType ?? providerType);
+            _historyRepository.SetChatProvider(chatId, providerType, modelId);
+            _sessionStarted = false;
+            _providerSessionId = null;
+        }
+    }
+
+    /// <summary>Why the provider can't be used, when that is known without starting it; null otherwise.</summary>
+    public string? DescribeUnavailable(AiProviderInfo provider)
+    {
+        var settings = _settingsRepository.Load(provider.ProviderType);
+        return CliExecutableLocator.Locate(provider.Capabilities.CommandName, settings.ExecutablePath) is null
+            ? "not found, set its path in Preferences"
+            : null;
+    }
+
+    /// <summary>True when choosing a model of this provider starts a new chat.</summary>
+    public bool StartsNewChat(AiProviderType providerType) => providerType != ProviderType && _history.Count > 0;
 
     private void StartNewChat()
     {
@@ -391,8 +583,9 @@ public partial class AiChatViewModel : ViewModelBase
         if (IsBusy && item.Id == _chatId)
             return;
 
+        var stored = _historyRepository.ListChats(_connection.Id).FirstOrDefault(chat => chat.Id == item.Id);
         _historyRepository.DeleteChat(item.Id);
-        ForgetCliSession(item.Id);
+        ForgetCliSession(item.Id, stored?.SessionStarted ?? false, stored?.ProviderSessionId, stored?.ProviderType ?? ProviderType);
         if (item.Id == _chatId)
             LoadChat(_historyRepository.ListChats(_connection.Id).FirstOrDefault());
 
@@ -405,8 +598,9 @@ public partial class AiChatViewModel : ViewModelBase
         {
             // The CLI session remembers the messages that are being cleared, so it has to go too.
             _historyRepository.Clear(chatId);
-            ForgetCliSession(chatId);
+            ForgetCliSession(chatId, _sessionStarted, _providerSessionId, ProviderType);
             _sessionStarted = false;
+            _providerSessionId = null;
         }
 
         _history.Clear();
@@ -428,6 +622,16 @@ public partial class AiChatViewModel : ViewModelBase
         Attachments.Clear();
 
         await SendAsync(text, attachments);
+    }
+
+    // The user allows what the provider found (for that installed version) and the question goes again.
+    private async Task AllowToolsAndRetryAsync()
+    {
+        if (IsBusy || _failedTurn?.ToolConsent is not { } toolConsent)
+            return;
+
+        _providerFactory.Create(_settingsRepository.Load(toolConsent.Provider)).AllowTools(toolConsent.Consent);
+        await RetryAsync();
     }
 
     // Takes the unanswered question and its error out of the conversation and sends the same message again. The composer
@@ -455,12 +659,12 @@ public partial class AiChatViewModel : ViewModelBase
         if (_failedTurn is { } older)
         {
             older.Error.RetryCommand = null;
+            older.Error.AllowToolsCommand = null;
             _failedTurn = null;
         }
 
-        var files = attachments.Where(a => a.TextContent is not null).Select(a => new AiTextAttachment(a.Name, a.TextContent!)).ToList();
-        var objects = attachments.Where(a => a.DatabaseObject is not null).Select(a => a.DatabaseObject!).ToList();
-        var historyText = AiPromptComposer.DescribeForHistory(text, files, objects.Select(o => o.QualifiedName).ToList());
+        var files = attachments.Select(a => new AiTextAttachment(a.Name, a.TextContent)).ToList();
+        var historyText = AiPromptComposer.DescribeForHistory(text, files);
 
         StatusText = string.Empty;
 
@@ -483,6 +687,7 @@ public partial class AiChatViewModel : ViewModelBase
         this.RaisePropertyChanged(nameof(HasMessages));
         AiChatMessage? stored = null;
         AiChatMessageViewModel? error = null;
+        (AiProviderType Provider, AiToolConsent Consent)? toolConsent = null;
 
         IsBusy = true;
         _cancellation = new CancellationTokenSource();
@@ -496,20 +701,26 @@ public partial class AiChatViewModel : ViewModelBase
 
             var provider = _providerFactory.Create(settings);
 
-            // Tables mentioned or attached in recent turns stay relevant, so their structure keeps being offered.
+            // The model reads the structures it needs through the app's tools; without them they go with the message.
+            using var tools = OpenTools(provider);
+            var withTools = tools is not null;
+
+            // Tables mentioned in recent turns stay relevant, so their structure keeps being offered.
             var recentText = string.Join("\n", previous.TakeLast(RelevantHistoryMessages).Select(m => m.ModelContent ?? m.Content));
             var relevantText = text + "\n" + string.Join("\n", files.Select(f => f.Content)) + "\n" + recentText;
 
             // The system prompt is the same on every call (the CLI caches it); the structure of the relevant objects
             // goes with the message instead, and only what the conversation doesn't have yet.
-            var systemPrompt = await _contextBuilder.BuildStableSystemPromptAsync(cancellationToken);
-            var newStructure = await _contextBuilder.BuildStructureContextAsync(relevantText, objects, knownStructure, cancellationToken);
+            var systemPrompt = await _contextBuilder.BuildStableSystemPromptAsync(withTools, cancellationToken);
+            var newStructure = withTools
+                ? string.Empty
+                : await _contextBuilder.BuildStructureContextAsync(relevantText, knownStructure, cancellationToken);
             var prompt = AiPromptComposer.Compose(text, files, newStructure);
 
             // A call that starts from nothing (a new session, a lost one, or no session at all) needs every structure.
-            var freshPrompt = knownStructure.Count == 0
+            var freshPrompt = withTools || knownStructure.Count == 0
                 ? prompt
-                : AiPromptComposer.Compose(text, files, await _contextBuilder.BuildStructureContextAsync(relevantText, objects, null, cancellationToken));
+                : AiPromptComposer.Compose(text, files, await _contextBuilder.BuildStructureContextAsync(relevantText, null, cancellationToken));
 
             // Keep what the model saw, so later turns and a rebuilt session still have the attachments and structures.
             var modelContent = files.Count > 0 || newStructure.Length > 0 ? prompt : null;
@@ -519,19 +730,27 @@ public partial class AiChatViewModel : ViewModelBase
             NameChatAfterFirstQuestion(text);
 
             var session = CreateSession();
-            var request = new AiChatRequest(session is null ? freshPrompt : prompt, systemPrompt, previous, session, freshPrompt);
+            var request = new AiChatRequest(session is null ? freshPrompt : prompt, systemPrompt, previous, session, freshPrompt, tools?.Access);
             var response = await provider.SendMessageAsync(request, cancellationToken);
             RecordUsage(response);
 
             if (response.Success)
             {
-                if (session is not null && !_sessionStarted)
+                // The id changes when the provider had to start the session over.
+                var providerSessionId = response.SessionId ?? _providerSessionId;
+                if (session is not null && (!_sessionStarted || providerSessionId != _providerSessionId))
                 {
                     _sessionStarted = true;
-                    _historyRepository.SetSessionStarted(session.Id, true);
+                    _providerSessionId = providerSessionId;
+                    _historyRepository.SetSessionStarted(session.Id, true, providerSessionId);
                 }
 
                 AddMessage(new AiChatMessage(AiChatRole.Assistant, response.Content, DateTime.UtcNow), persist: true);
+            }
+            else if (response.ToolConsent is { } consent)
+            {
+                error = AddError(response.ErrorMessage ?? consent.Summary);
+                toolConsent = (ProviderType, consent);
             }
             else
             {
@@ -558,8 +777,13 @@ public partial class AiChatViewModel : ViewModelBase
             if (error is not null)
             {
                 _redescribeSchema |= redescribeSchema;
-                _failedTurn = new FailedTurn(text, attachments, stored, question, error);
+                _failedTurn = new FailedTurn(text, attachments, stored, question, error, toolConsent);
                 error.RetryCommand = _retryCommand;
+                if (toolConsent is { Consent: var consent })
+                {
+                    error.AllowToolsCommand = _allowToolsCommand;
+                    error.AllowToolsHint = $"Use {consent.Version} with these tools and send the message again. Asked again when the version changes.";
+                }
             }
 
             IsBusy = false;
@@ -568,18 +792,38 @@ public partial class AiChatViewModel : ViewModelBase
         }
     }
 
-    // The CLI keeps the conversation under the chat's id, in a folder of its own for the connection.
+    /// <summary>
+    /// A new address and token for this one message, revoked when it is answered; null when the provider or the app can't
+    /// offer the tools, and the structures then go in the message as before.
+    /// </summary>
+    private AiToolEndpoint? OpenTools(IAiProvider provider)
+    {
+        if (_toolServer is null || _metadataTools is null || !provider.Capabilities.SupportsAppTools)
+            return null;
+
+        try
+        {
+            return _toolServer.Open(_metadataTools.Tools);
+        }
+        catch (Exception exception) when (exception is System.Net.Sockets.SocketException or ObjectDisposedException or IOException)
+        {
+            return null;
+        }
+    }
+
+    // The provider keeps the conversation, in a folder of its own for the connection.
     private AiSession? CreateSession()
     {
         var folder = _providerFactory.GetSessionFolder(_connection.Id);
-        return folder is null || _chatId is not { } chatId ? null : new AiSession(chatId, _sessionStarted, folder);
+        return folder is null || _chatId is not { } chatId ? null : new AiSession(chatId, _sessionStarted, folder, _providerSessionId);
     }
 
-    private void ForgetCliSession(Guid chatId)
+    private void ForgetCliSession(Guid chatId, bool started, string? providerSessionId, AiProviderType providerType)
     {
         try
         {
-            _providerFactory.Create(_settingsRepository.Load(ProviderType)).ForgetSession(chatId);
+            _providerFactory.Create(_settingsRepository.Load(providerType))
+                .ForgetSession(new AiSession(chatId, started, _providerFactory.GetSessionFolder(_connection.Id), providerSessionId));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -603,18 +847,27 @@ public partial class AiChatViewModel : ViewModelBase
     {
         if (response.Usage is { } usage)
         {
-            _sessionUsage = _sessionUsage is null ? usage : _sessionUsage.Add(usage);
+            _sessionUsage[ProviderType] = _sessionUsage.TryGetValue(ProviderType, out var total) ? total.Add(usage) : usage;
             _lastUsage = usage;
             _contextWindow = usage.ContextWindow ?? _contextWindow;
         }
 
         if (response.RateLimits is { Count: > 0 } limits)
         {
+            // An answer may not say how much of a window is used; the share last read stays until it is read again.
+            var known = CurrentRateLimits;
             foreach (var limit in limits)
-                _rateLimits[limit.WindowType ?? string.Empty] = limit;
+            {
+                var window = limit.WindowType ?? string.Empty;
+                known[window] = limit.UsedPercent is null && known.TryGetValue(window, out var previous) && previous.UsedPercent is { } used
+                    ? limit with { UsedPercent = used }
+                    : limit;
+            }
         }
 
         RefreshUsage();
+        // The answer used part of the account's windows.
+        RefreshRateLimits(force: true);
     }
 
     private void RefreshUsage()
@@ -634,32 +887,48 @@ public partial class AiChatViewModel : ViewModelBase
             LastAnswerText = string.Empty;
         }
 
-        SessionUsageText = _sessionUsage is { } session ? "This session: " + AiUsageFormatter.Describe(session) : string.Empty;
+        SessionUsageText = _sessionUsage.TryGetValue(ProviderType, out var session) ? "This session: " + AiUsageFormatter.Describe(session) : string.Empty;
 
         var now = DateTime.Now;
         UsageLimits.Clear();
-        AddLimitRow("five_hour", now);
-        AddLimitRow("seven_day", now);
-        foreach (var other in _rateLimits.Values.Where(l => l.WindowType is not ("five_hour" or "seven_day")).OrderBy(l => l.WindowType))
+        if (!ReportsRateLimits)
+        {
+            UsageNeedsAttention = ContextFraction >= ContextWarningFraction;
+            return;
+        }
+
+        var limits = CurrentRateLimits;
+        AddLimitRow(limits, "five_hour", now);
+        AddLimitRow(limits, "seven_day", now);
+        foreach (var other in limits.Values.Where(l => l.WindowType is not ("five_hour" or "seven_day")).OrderBy(l => l.WindowType))
             UsageLimits.Add(new AiUsageLimitItem(AiUsageFormatter.DescribeWindow(other.WindowType), AiUsageFormatter.DescribeRateLimitState(other, now), !other.IsAllowed || other.IsUsingOverage));
 
         UsageNeedsAttention = ContextFraction >= ContextWarningFraction || UsageLimits.Any(l => l.IsWarning);
     }
 
-    private void AddLimitRow(string windowType, DateTime now)
+    private Dictionary<string, AiRateLimit> CurrentRateLimits => RateLimitsOf(ProviderType);
+
+    private Dictionary<string, AiRateLimit> RateLimitsOf(AiProviderType providerType)
+    {
+        if (!_rateLimits.TryGetValue(providerType, out var limits))
+            _rateLimits[providerType] = limits = new Dictionary<string, AiRateLimit>(StringComparer.OrdinalIgnoreCase);
+        return limits;
+    }
+
+    private void AddLimitRow(Dictionary<string, AiRateLimit> limits, string windowType, DateTime now)
     {
         var label = AiUsageFormatter.DescribeWindow(windowType);
-        if (_rateLimits.TryGetValue(windowType, out var limit))
+        if (limits.TryGetValue(windowType, out var limit))
             UsageLimits.Add(new AiUsageLimitItem(label, AiUsageFormatter.DescribeRateLimitState(limit, now), !limit.IsAllowed || limit.IsUsingOverage));
         else
-            UsageLimits.Add(new AiUsageLimitItem(label, _rateLimits.Count == 0 ? NoUsageYet : "Not reported by the CLI.", false));
+            UsageLimits.Add(new AiUsageLimitItem(label, limits.Count == 0 ? NoUsageYet : "Not reported by the CLI.", false));
     }
 
     // Adds the message to the conversation the model sees and stores it, creating the chat on first use.
     private void Remember(AiChatMessage message)
     {
         _history.Add(message);
-        _chatId ??= _historyRepository.CreateChat(_connection.Id, model: Model).Id;
+        _chatId ??= _historyRepository.CreateChat(_connection.Id, model: Model, providerType: ProviderType).Id;
         _historyRepository.Append(_chatId.Value, message);
     }
 
@@ -688,8 +957,6 @@ public partial class AiChatViewModel : ViewModelBase
         IReadOnlyList<AiAttachmentItem> Attachments,
         AiChatMessage Stored,
         AiChatMessageViewModel Question,
-        AiChatMessageViewModel Error);
+        AiChatMessageViewModel Error,
+        (AiProviderType Provider, AiToolConsent Consent)? ToolConsent = null);
 }
-
-/// <summary>A model the picker offers: the id sent to the CLI and the name shown to the user.</summary>
-public sealed record AiModelOption(string Id, string Label, bool IsAlias = false);

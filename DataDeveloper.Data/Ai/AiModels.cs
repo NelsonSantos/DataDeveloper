@@ -14,6 +14,7 @@ public enum AiChatRole
 public sealed record AiChatMessage(AiChatRole Role, string Content, DateTime CreatedAtUtc, string? ModelContent = null);
 
 /// <summary>One conversation of a connection's AI assistant (a "task"), as listed in the chat picker.</summary>
+/// <param name="ProviderType">The provider the conversation belongs to; its session can only be resumed there.</param>
 public sealed record AiChatInfo(
     Guid Id,
     Guid ConnectionId,
@@ -22,15 +23,19 @@ public sealed record AiChatInfo(
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
     int MessageCount,
-    bool SessionStarted = false);
+    bool SessionStarted = false,
+    string? ProviderSessionId = null,
+    AiProviderType ProviderType = AiProviderType.ClaudeCode);
 
 /// <summary>
-/// A conversation kept by the CLI itself, so each call sends only the new message and the CLI reuses what it already
-/// read. The session id is the chat id.
+/// A conversation kept by the provider itself, so each call sends only the new message and the provider reuses what it
+/// already read.
 /// </summary>
+/// <param name="Id">The chat id, which is also the session id for providers that let the app choose it.</param>
 /// <param name="Started">True once the CLI has stored this session; false means the next call must create it.</param>
 /// <param name="WorkingDirectory">Folder the CLI runs in, which is what keeps its sessions apart from the user's own projects.</param>
-public sealed record AiSession(Guid Id, bool Started, string? WorkingDirectory);
+/// <param name="ProviderSessionId">The id the provider gave the session, for providers that choose it.</param>
+public sealed record AiSession(Guid Id, bool Started, string? WorkingDirectory, string? ProviderSessionId = null);
 
 /// <param name="Prompt">The new message. With a started session it is all that is sent.</param>
 /// <param name="History">Earlier turns, oldest first, not including <paramref name="Prompt"/>; sent when there is no session to resume.</param>
@@ -39,12 +44,14 @@ public sealed record AiSession(Guid Id, bool Started, string? WorkingDirectory);
 /// The new message as it must read when the CLI has no memory of the conversation (a session being created or lost):
 /// it repeats context that a resumed session already has. Falls back to <paramref name="Prompt"/>.
 /// </param>
+/// <param name="Tools">The app's own tools for this call; only for providers with <see cref="AiProviderCapabilities.SupportsAppTools"/>.</param>
 public sealed record AiChatRequest(
     string Prompt,
     string? SystemPrompt = null,
     IReadOnlyList<AiChatMessage>? History = null,
     AiSession? Session = null,
-    string? FreshPrompt = null);
+    string? FreshPrompt = null,
+    AiToolAccess? Tools = null);
 
 /// <summary>What one CLI call consumed. Input counts everything the model read, cached or not.</summary>
 /// <param name="CostUsd">API-equivalent price reported by the CLI; subscriptions are not billed for it but it is a fair relative weight.</param>
@@ -75,17 +82,27 @@ public sealed record AiUsage(
 /// <summary>State of one of the account's usage windows as reported by the CLI (for example the 5 hour session).</summary>
 /// <param name="Status">"allowed" while there is room; anything else means the window is limited or close to it.</param>
 /// <param name="WindowType">The CLI's name for the window, such as "five_hour" or "seven_day".</param>
-public sealed record AiRateLimit(string Status, DateTime? ResetsAtUtc, string? WindowType, bool IsUsingOverage = false)
+/// <param name="UsedPercent">How much of the window is used, when the CLI reports it.</param>
+public sealed record AiRateLimit(string Status, DateTime? ResetsAtUtc, string? WindowType, bool IsUsingOverage = false, int? UsedPercent = null)
 {
     public bool IsAllowed => string.Equals(Status, "allowed", StringComparison.OrdinalIgnoreCase);
 }
 
+/// <summary>Who the CLI is signed in as, read without sending anything to a model.</summary>
+/// <param name="SignedIn">False when the CLI has no signed-in account.</param>
+/// <param name="Account">What identifies the account, usually an e-mail address; shown only on this machine.</param>
+/// <param name="Plan">The subscription plan as the vendor names it, such as "pro" or "plus".</param>
+public sealed record AiAccountInfo(bool SignedIn, string? Account = null, string? Plan = null);
+
+/// <param name="SessionId">The id of the session the call used, reported by providers that choose it.</param>
 public sealed record AiChatResponse(
     bool Success,
     string Content,
     string? ErrorMessage = null,
     AiUsage? Usage = null,
-    IReadOnlyList<AiRateLimit>? RateLimits = null)
+    IReadOnlyList<AiRateLimit>? RateLimits = null,
+    string? SessionId = null,
+    AiToolConsent? ToolConsent = null)
 {
     public static AiChatResponse Ok(string content, AiUsage? usage = null, IReadOnlyList<AiRateLimit>? rateLimits = null) =>
         new(true, content, null, usage, rateLimits);
@@ -94,4 +111,10 @@ public sealed record AiChatResponse(
         new(false, string.Empty, errorMessage, null, rateLimits);
 }
 
-public sealed record AiProviderAvailability(bool IsAvailable, string? ExecutablePath, string? Version, string? Detail);
+/// <param name="ToolConsent">Set when the provider is unavailable only until the user allows what it found.</param>
+public sealed record AiProviderAvailability(
+    bool IsAvailable,
+    string? ExecutablePath,
+    string? Version,
+    string? Detail,
+    AiToolConsent? ToolConsent = null);

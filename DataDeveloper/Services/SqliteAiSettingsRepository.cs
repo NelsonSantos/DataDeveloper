@@ -98,6 +98,30 @@ public class SqliteAiSettingsRepository : IAiSettingsRepository
         command.ExecuteNonQuery();
     }
 
+    public AiProviderType? LoadDefaultProvider()
+    {
+        EnsureInitialized();
+
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "select value from ai_preference where key = 'default_provider';";
+        return command.ExecuteScalar() is string value && int.TryParse(value, out var number) ? (AiProviderType)number : null;
+    }
+
+    public void SaveDefaultProvider(AiProviderType providerType)
+    {
+        EnsureInitialized();
+
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+                              insert into ai_preference (key, value) values ('default_provider', $value)
+                              on conflict(key) do update set value = excluded.value;
+                              """;
+        command.Parameters.AddWithValue("$value", ((int)providerType).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        command.ExecuteNonQuery();
+    }
+
     private static object NullIfBlank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? DBNull.Value : value.Trim();
 

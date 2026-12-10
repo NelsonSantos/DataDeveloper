@@ -16,6 +16,9 @@ public class ClaudeCodeAiProviderTests : IDisposable
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
 
+    /// <summary>The first event of every run: no tools and no MCP servers.</summary>
+    internal const string Init = """{"type":"system","subtype":"init","session_id":"abc","tools":[],"mcp_servers":[]}""";
+
     private ClaudeCodeAiProvider CreateProvider(ICliProcessRunner runner, Action<AiProviderSettings>? configure = null)
     {
         var settings = new AiProviderSettings { ExecutablePath = _executable };
@@ -26,7 +29,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
     [Fact]
     public async Task SendMessage_ReadsResultFromJsonAndSendsPromptThroughStdin()
     {
-        var runner = new FakeRunner(new CliProcessResult(true, 0, """{"is_error":false,"result":" OK \n"}""", string.Empty, false));
+        var runner = new FakeRunner(new CliProcessResult(true, 0, Init + "\n" + """{"is_error":false,"result":" OK \n"}""", string.Empty, false));
 
         var response = await CreateProvider(runner).SendMessageAsync(new AiChatRequest("hello; rm -rf /"));
 
@@ -39,7 +42,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
     [Fact]
     public async Task SendMessage_DisablesToolsAndSessionPersistence()
     {
-        var runner = new FakeRunner(new CliProcessResult(true, 0, """{"result":"x"}""", string.Empty, false));
+        var runner = new FakeRunner(new CliProcessResult(true, 0, Init + "\n" + """{"result":"x"}""", string.Empty, false));
 
         await CreateProvider(runner).SendMessageAsync(new AiChatRequest("hi"));
 
@@ -51,10 +54,29 @@ public class ClaudeCodeAiProviderTests : IDisposable
         Assert.Contains("--no-session-persistence", arguments);
     }
 
+    [Theory]
+    [InlineData(null, "--no-session-persistence")]
+    [InlineData(false, "--session-id")]
+    [InlineData(true, "--resume")]
+    public async Task SendMessage_NeverLoadsTheUsersMcpServers(bool? sessionStarted, string sessionFlag)
+    {
+        var runner = new FakeRunner(new CliProcessResult(true, 0, OkAnswer, string.Empty, false));
+        var request = sessionStarted is { } started
+            ? SessionRequest(started, Path.Combine(_folder, "connection"))
+            : new AiChatRequest("hi");
+
+        await CreateProvider(runner).SendMessageAsync(request);
+
+        var arguments = runner.LastRequest!.Arguments;
+        Assert.Contains(sessionFlag, arguments);
+        Assert.Contains("--strict-mcp-config", arguments);
+        Assert.DoesNotContain("--mcp-config", arguments);
+    }
+
     [Fact]
     public async Task SendMessage_PassesModelAndSystemPromptWhenProvided()
     {
-        var runner = new FakeRunner(new CliProcessResult(true, 0, """{"result":"x"}""", string.Empty, false));
+        var runner = new FakeRunner(new CliProcessResult(true, 0, Init + "\n" + """{"result":"x"}""", string.Empty, false));
 
         await CreateProvider(runner, s => s.Model = " sonnet ")
             .SendMessageAsync(new AiChatRequest("hi", "be brief"));
@@ -76,14 +98,14 @@ public class ClaudeCodeAiProviderTests : IDisposable
     }
 
     [Fact]
-    public async Task SendMessage_FallsBackToRawTextWhenOutputIsNotJson()
+    public async Task SendMessage_RefusesAnAnswerThatIsNotJson()
     {
         var runner = new FakeRunner(new CliProcessResult(true, 0, "plain answer\n", string.Empty, false));
 
         var response = await CreateProvider(runner).SendMessageAsync(new AiChatRequest("hi"));
 
-        Assert.True(response.Success);
-        Assert.Equal("plain answer", response.Content);
+        Assert.False(response.Success);
+        Assert.Contains("format", response.ErrorMessage);
     }
 
     [Fact]
@@ -122,7 +144,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
     [Fact]
     public async Task SendMessage_ClampsTimeout()
     {
-        var runner = new FakeRunner(new CliProcessResult(true, 0, """{"result":"x"}""", string.Empty, false));
+        var runner = new FakeRunner(new CliProcessResult(true, 0, Init + "\n" + """{"result":"x"}""", string.Empty, false));
 
         await CreateProvider(runner, s => s.TimeoutSeconds = 100000).SendMessageAsync(new AiChatRequest("hi"));
 
@@ -185,7 +207,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
 
         var response = await provider.SignInAsync();
 
-        Assert.True(provider.SupportsSignIn);
+        Assert.True(provider.Capabilities.SupportsSignIn);
         Assert.True(response.Success);
         Assert.Equal(["auth", "login", "--claudeai"], runner.LastRequest!.Arguments);
         Assert.Equal(TimeSpan.FromMinutes(5), runner.LastRequest.Timeout);
@@ -205,7 +227,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
 
     // Output of `claude -p "oi" --output-format stream-json --verbose`, trimmed to the events the app reads.
     private const string StreamOutput = """
-        {"type":"system","subtype":"init","session_id":"abc"}
+        {"type":"system","subtype":"init","session_id":"abc","tools":[],"mcp_servers":[]}
         {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1793242800,"rateLimitType":"five_hour","overageStatus":"rejected","isUsingOverage":false}}
         {"type":"assistant","message":{"content":[{"type":"text","text":"Oi!"}]}}
         {"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.0727602,"usage":{"input_tokens":2,"cache_creation_input_tokens":11248,"cache_read_input_tokens":16204,"output_tokens":27},"modelUsage":{"claude-sonnet-5":{"contextWindow":1000000}},"result":"Oi! Como posso ajudar?"}
@@ -241,7 +263,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
     public async Task SendMessage_NamesTheModelThatDidTheWorkAndItsContextWindow()
     {
         // The CLI also runs a small model for housekeeping, which must not be mistaken for the answering model.
-        const string output = """
+        const string output = Init + "\n" + """
             {"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":5,"output_tokens":5},"modelUsage":{"claude-haiku-4-5":{"inputTokens":300,"outputTokens":20,"contextWindow":200000},"claude-sonnet-5":{"inputTokens":9000,"outputTokens":400,"contextWindow":1000000}}}
             """;
 
@@ -255,7 +277,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
     [Fact]
     public async Task SendMessage_KeepsTheLatestStateOfEachUsageWindow()
     {
-        const string output = """
+        const string output = Init + "\n" + """
             {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour"}}
             {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day"}}
             {"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","isUsingOverage":true}}
@@ -291,7 +313,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
     [Fact]
     public async Task SendMessage_IgnoresUnknownEventsAndBrokenLines()
     {
-        const string output = "{\"type\":\"something_new\",\"x\":1}\n{not json\n{\"type\":\"result\",\"result\":\"ok\"}";
+        const string output = Init + "\n{\"type\":\"something_new\",\"x\":1}\n{not json\n{\"type\":\"result\",\"result\":\"ok\"}";
 
         var response = await CreateProvider(new FakeRunner(new CliProcessResult(true, 0, output, string.Empty, false)))
             .SendMessageAsync(new AiChatRequest("hi"));
@@ -311,7 +333,7 @@ public class ClaudeCodeAiProviderTests : IDisposable
         Assert.Contains("format", response.ErrorMessage);
     }
 
-    private const string OkAnswer = """{"type":"result","is_error":false,"result":"ok"}""";
+    private const string OkAnswer = Init + "\n" + """{"type":"result","is_error":false,"result":"ok"}""";
 
     private static AiChatRequest SessionRequest(bool started, string workingDirectory, Guid? id = null) => new(
         "new question",

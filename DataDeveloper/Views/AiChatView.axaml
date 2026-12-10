@@ -4,7 +4,6 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:DataDeveloper.ViewModels"
              xmlns:views="clr-namespace:DataDeveloper.Views"
-             xmlns:models="clr-namespace:DataDeveloper.Data.Models;assembly=DataDeveloper.Data"
              mc:Ignorable="d" d:DesignWidth="360" d:DesignHeight="600"
              MinWidth="360"
              x:Class="DataDeveloper.Views.AiChatView"
@@ -16,27 +15,12 @@
         <!-- Free-text model id, shown from the model menu. Its content gets the DataContext in code-behind. -->
         <Flyout x:Key="CustomModelFlyout" Placement="TopEdgeAlignedLeft" Opened="OnCustomModelOpened">
             <StackPanel Width="260" Spacing="4" x:DataType="vm:AiChatViewModel">
-                <TextBlock Text="Model id (e.g. claude-sonnet-5-5) or alias" FontSize="11" Opacity="0.6" />
-                <TextBox Text="{Binding Model, Mode=TwoWay}" Watermark="CLI default" KeyDown="OnCustomModelKeyDown" PastingFromClipboard="OnPasteIntoSingleLine" />
+                <TextBlock Text="{Binding CustomModelHint}" FontSize="11" Opacity="0.6" />
+                <TextBox Text="{Binding CustomModelText, Mode=TwoWay}" Watermark="CLI default" KeyDown="OnCustomModelKeyDown" PastingFromClipboard="OnPasteIntoSingleLine" />
                 <Button Content="OK" Classes="dialog-button primary" HorizontalAlignment="Right" Click="OnCustomModelDone" />
             </StackPanel>
         </Flyout>
 
-        <!-- Table / view picker, shown from the "+" menu. Its content gets the DataContext in code-behind. -->
-        <Flyout x:Key="ObjectPickerFlyout" Placement="TopEdgeAlignedLeft" Opened="OnObjectPickerOpened">
-            <StackPanel Width="300" Spacing="4" x:DataType="vm:AiChatViewModel">
-                <TextBlock Text="Tables and views (click to add)" FontSize="11" Opacity="0.6" />
-                <TextBox Text="{Binding ObjectFilter, Mode=TwoWay}" Watermark="Filter..." />
-                <ListBox x:Name="ObjectList" Height="220" SelectionMode="Single"
-                         ItemsSource="{Binding ObjectChoices}" SelectionChanged="OnObjectSelected">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate x:DataType="models:DbObjectRef">
-                            <TextBlock Text="{Binding QualifiedName}" />
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-            </StackPanel>
-        </Flyout>
     </UserControl.Resources>
 
     <UserControl.Styles>
@@ -183,10 +167,16 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
-                                    <Button Content="Try again" Classes="small" HorizontalAlignment="Left"
-                                            IsVisible="{Binding RetryCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
-                                            Command="{Binding RetryCommand}"
-                                            ToolTip.Tip="Send the same message again, with its attachments." />
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Button Content="Allow and send again" Classes="small"
+                                                IsVisible="{Binding AllowToolsCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                                Command="{Binding AllowToolsCommand}"
+                                                ToolTip.Tip="{Binding AllowToolsHint}" />
+                                        <Button Content="Try again" Classes="small"
+                                                IsVisible="{Binding RetryCommand, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                                Command="{Binding RetryCommand}"
+                                                ToolTip.Tip="Send the same message again, with its attachments." />
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
                         </DataTemplate>
@@ -195,17 +185,19 @@
             </StackPanel>
         </ScrollViewer>
 
-        <!-- Shown over the empty message list; centred, and transparent to the mouse. -->
+        <!-- Shown over the empty message list; centred. -->
         <StackPanel Grid.Row="1" Margin="20,12" Spacing="8" VerticalAlignment="Center" MaxWidth="420"
-                    IsHitTestVisible="False" IsVisible="{Binding !HasMessages}">
+                    IsVisible="{Binding !HasMessages}">
             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Opacity="0.85" FontWeight="SemiBold"
                        Text="The assistant suggests, you run." />
             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Opacity="0.65"
                        Text="Nothing is ever executed on your database: answers contain scripts that you review and run yourself." />
             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Opacity="0.65"
-                       Text="Only the structure of the tables it needs is sent (names, columns, types), never row data. For the best answers, mention the table names in your question or add them with + > Tables / Views. Without them the assistant has to guess the columns." />
+                       Text="Only the structure of the tables it needs is sent (names, columns, types), never row data. The assistant reads the structure of the tables it needs; name a table in your question to point at it." />
             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Opacity="0.65"
-                       Text="Ask a question, paste an error, or use the + next to the message box to add a file, the current query or tables as context. The + at the top starts a new chat." />
+                       Text="Ask a question, paste an error, or use the + next to the message box to add a file or the current query as context. The + at the top starts a new chat." />
+            <Button Content="See what the assistant can and can't do" Classes="dialog-button primary"
+                    HorizontalAlignment="Center" Margin="0,8,0,0" Click="OnShowLimitsClick" />
         </StackPanel>
 
 
@@ -257,7 +249,7 @@
 
                 <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="4">
                     <Button Grid.Column="0" x:Name="AddButton" Content="+" FontSize="18" Padding="10,5" Classes="small"
-                            ToolTip.Tip="Add context: file, query or tables">
+                            ToolTip.Tip="Add context: file or query">
                         <Button.Flyout>
                             <MenuFlyout Placement="TopEdgeAlignedLeft">
                                 <MenuItem Header="File..." Click="OnAttachFileClick" />
@@ -265,7 +257,6 @@
                                     <MenuItem Header="Whole query" Click="OnAttachWholeQueryClick" />
                                     <MenuItem Header="Selection only" Click="OnAttachSelectionClick" />
                                 </MenuItem>
-                                <MenuItem Header="Tables / Views..." Click="OnPickObjectsClick" />
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>
@@ -274,7 +265,7 @@
                     <Button Grid.Column="1" x:Name="ModelButton" Classes="small" FontSize="12" Padding="8,7"
                             ToolTip.Tip="Model for this chat. Default uses the one from Preferences.">
                         <StackPanel Orientation="Horizontal" Spacing="4">
-                            <TextBlock Text="{Binding ModelLabel}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding ModelButtonText}" VerticalAlignment="Center" />
                             <TextBlock Text="&#x25BE;" VerticalAlignment="Center" Opacity="0.7" />
                         </StackPanel>
                         <Button.Flyout>
@@ -283,7 +274,8 @@
                     </Button>
 
                     <!-- Context ring: how full the model's context is; the popover has the details and the account's usage windows. -->
-                    <Button Grid.Column="2" x:Name="UsageButton" Classes="small" Padding="8,7" HorizontalAlignment="Left"
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Left">
+                    <Button x:Name="UsageButton" Classes="small" Padding="8,7" HorizontalAlignment="Left"
                             ToolTip.Tip="Context and usage">
                         <views:UsageRing Width="16" Height="16" Fraction="{Binding ContextFraction}" IsWarning="{Binding UsageNeedsAttention}" />
                         <Button.Flyout>
@@ -295,7 +287,7 @@
                                         <TextBlock Text="{Binding ContextText}" FontSize="12" />
                                     </StackPanel>
                                     <Border Height="1" Background="#40808080" />
-                                    <ItemsControl ItemsSource="{Binding UsageLimits}">
+                                    <ItemsControl ItemsSource="{Binding UsageLimits}" IsVisible="{Binding ReportsRateLimits}">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate x:DataType="vm:AiUsageLimitItem">
                                                 <StackPanel Margin="0,0,0,6">
@@ -306,8 +298,9 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
-                                    <Button Content="Open usage in Claude" Classes="small" HorizontalAlignment="Left" Click="OnOpenUsageClick"
-                                            ToolTip.Tip="Percentages of your plan limits are only shown by the Claude app." />
+                                    <Button Content="{Binding UsageLinkText}" Classes="small" HorizontalAlignment="Left" Click="OnOpenUsageClick"
+                                            IsVisible="{Binding UsagePage, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                            ToolTip.Tip="{Binding UsageLinkTip}" />
                                     <StackPanel Spacing="2" IsVisible="{Binding LastAnswerText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                                         <Border Height="1" Background="#40808080" Margin="0,0,0,4" />
                                         <TextBlock Text="{Binding LastAnswerText}" FontSize="10" Opacity="0.6" TextWrapping="Wrap" />
@@ -319,6 +312,9 @@
                             </Flyout>
                         </Button.Flyout>
                     </Button>
+                    <Button x:Name="LimitsButton" Classes="small" Padding="8,7" FontSize="12" Content="?"
+                            ToolTip.Tip="See what the assistant can and can't do" Click="OnShowLimitsClick" />
+                    </StackPanel>
 
                     <!-- Send mode: always enabled, so the mode can be changed before there is any text to send. -->
                     <Button Grid.Column="3" x:Name="SendModeButton" Content="&#x2699;" Classes="small" FontSize="20"

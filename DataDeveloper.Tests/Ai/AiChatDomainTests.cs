@@ -164,8 +164,8 @@ public class AiChatDomainTests
     [Fact]
     public void Composer_DescribesAttachmentsForHistoryWithoutTheirContent()
     {
-        var text = AiPromptComposer.DescribeForHistory("why?", [new AiTextAttachment("a.sql", "secret")], ["dbo.Orders"]);
+        var text = AiPromptComposer.DescribeForHistory("why?", [new AiTextAttachment("a.sql", "secret")]);
 
-        Assert.Equal("why?\n\n(Attached: a.sql, dbo.Orders)", text);
+        Assert.Equal("why?\n\n(Attached: a.sql)", text);
     }
 }

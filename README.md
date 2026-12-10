@@ -56,7 +56,7 @@ DataDeveloper currently supports SQL Server, Oracle, MySQL, PostgreSQL, and SQLi
 - Export a query result grid to CSV or XLSX, remembering the last format used per connection
 - Resize columns and navigate results with keyboard shortcuts
 - Track query execution and previous-result cleanup from the status bar
-- Chat with an AI assistant per connection, using the Claude Code CLI you already have signed in (no API key to configure): ask for queries, explain or fix a statement from the editor's context menu, or send a failed statement and its error straight to the chat. Only the structure of the relevant tables (names, columns, types) is sent, never row data, and the assistant only suggests: nothing is executed on your database until you review and run it yourself. Suggested scripts that can lose data (DROP, TRUNCATE, DELETE or UPDATE without a real WHERE) are flagged and need a second click before they are placed in the editor
+- Chat with an [AI assistant](#ai-assistant) per connection, using Claude Code, Codex, or Antigravity (Gemini)
 - Run on macOS, Windows, and Linux
 
 ## Table diagram
@@ -76,6 +76,33 @@ Each diagram opens in its own tab and shows its loading progress, which can be c
 - **Refresh** reads the tables and relationships from the database again.
 
 Table positions, zoom, and view position are remembered for each connection and diagram, and restored the next time you open it. **Reset layout** goes back to the automatic layout.
+
+## AI assistant
+
+Each connection has its own chats with an AI assistant. Ask for queries, explain or fix a statement from the editor's context menu, or send a failed statement and its error straight to the chat. The assistant only suggests: nothing is executed on your database until you review and run it yourself. Suggested scripts that can lose data (`DROP`, `TRUNCATE`, `DELETE` or `UPDATE` without a real `WHERE`) are flagged and need a second click before they are placed in the editor.
+
+### Supported assistants
+
+The assistant runs through the vendor's own command line tool. Install at least one of them. Data Developer asks for no API key, and the tool's usage counts against your own account.
+
+| Assistant | Command line tool | Sign in |
+|---|---|---|
+| Claude | [Claude Code](https://claude.com/claude-code) (`claude`) | Uses the sign-in of the tool, or **Sign in** in Preferences |
+| Codex | [Codex CLI](https://github.com/openai/codex) (`codex`) | Once from **Sign in** in Preferences, with a ChatGPT account. The app keeps its own Codex settings, so your `~/.codex` is not used |
+| Gemini | [Antigravity CLI](https://antigravity.google) (`agy`) | Uses the Google sign-in of the machine, or **Sign in** in Preferences (paste the code the browser shows). The older `gemini` command line tool is not supported |
+
+**Preferences > AI Assistant** lists the assistants and their state. Each has a page with the executable path (leave it empty to detect it), model, timeout, usage of your account, **Test**, and **Sign in**. **New chats use** picks the one new chats start with, and the model menu of a chat can pick another.
+
+### What it can see and do
+
+- It reads the structure of the database (table and view names, columns, types, and keys), never row data. The names of tables and views go with the conversation, and the assistant reads the details of the ones it needs. Name a table in your question to point at it.
+- What you type or attach (files, the current query, errors) is sent to the vendor of the assistant you chose.
+- Web search, shell, browser, file editing, sub-agents, plugins, hooks, skills, and your own MCP servers are turned off. **See what the assistant can and can't do**, in the chat and in Preferences, explains why.
+- Before using a new version of Codex or Antigravity, the app checks that those restrictions hold. For Antigravity this sends one short message, which uses a little of your quota. When the check cannot confirm something, the app tells you what and asks whether to allow that version.
+
+### Limitations
+
+- Only SQL Server lists objects from every schema of the database. On PostgreSQL, Oracle, MySQL, and SQLite the assistant sees only the current schema or database ([#148](https://github.com/NelsonSantos/DataDeveloper/issues/148)).
 
 ## SSH tunnel
 

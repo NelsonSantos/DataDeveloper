@@ -153,6 +153,58 @@ public class AiChatViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task Session_TheIdChosenByTheProviderIsStoredSentBackAndForgotten()
+    {
+        var provider = new NamingProvider("thread-1", "thread-1", "thread-2");
+        var viewModel = new AiChatViewModel(_connection, new SingleProviderFactory(provider, SessionsRoot),
+            new FixedSettings(new AiProviderSettings()), _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+
+        await viewModel.AskAsync("first");
+        Assert.Equal("thread-1", _history.ListChats(_connection.Id).Single().ProviderSessionId);
+
+        await viewModel.AskAsync("second");
+        Assert.Equal("thread-1", provider.Requests[1].Session!.ProviderSessionId);
+
+        // The provider started the session over, under another name.
+        await viewModel.AskAsync("third");
+        Assert.Equal("thread-2", _history.ListChats(_connection.Id).Single().ProviderSessionId);
+
+        viewModel.ClearCommand.Execute().Subscribe();
+
+        Assert.Equal("thread-2", Assert.Single(provider.Forgotten).ProviderSessionId);
+        Assert.Null(_history.ListChats(_connection.Id).Single().ProviderSessionId);
+    }
+
+    private sealed class SingleProviderFactory(IAiProvider provider, string sessionsRoot)
+        : AiProviderFactoryService(new CliProcessRunner(), sessionsRoot)
+    {
+        public override IAiProvider Create(AiProviderSettings settings) => provider;
+    }
+
+    private sealed class NamingProvider(params string[] sessionIds) : IAiProvider
+    {
+        public List<AiChatRequest> Requests { get; } = [];
+        public List<AiSession> Forgotten { get; } = [];
+
+        public AiProviderType ProviderType => AiProviderType.ClaudeCode;
+        public string DisplayName => "Naming";
+        public AiProviderCapabilities Capabilities { get; } = new() { CommandName = "naming", Sessions = AiSessionSupport.ProviderAssignedId };
+
+        public Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(new AiChatResponse(true, "ok", SessionId: sessionIds[Requests.Count - 1]));
+        }
+
+        public void ForgetSession(AiSession session) => Forgotten.Add(session);
+    }
+
+    [Fact]
     public async Task Session_ClearingTheChatStartsANewOne()
     {
         _runner.Answer(PlainAnswer);
@@ -493,6 +545,67 @@ public class AiChatViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task AllowTools_IsOfferedForAConsentAndSendsTheMessageAgainAfterAllowing()
+    {
+        var provider = new ConsentProvider();
+        var viewModel = new AiChatViewModel(_connection, new SingleProviderFactory(provider, SessionsRoot),
+            new FixedSettings(new AiProviderSettings()), _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+
+        await viewModel.AskAsync("hello");
+        var error = viewModel.Messages[^1];
+
+        Assert.True(error.IsError);
+        Assert.Contains("- new_tool: does things.", error.Content);
+        Assert.DoesNotContain("Check Preferences", error.Content);
+        Assert.NotNull(error.AllowToolsCommand);
+        Assert.Contains("Codex 9.9", error.AllowToolsHint);
+        Assert.NotNull(error.RetryCommand);
+
+        await error.AllowToolsCommand!.Execute().ToTask();
+
+        Assert.Same(provider.Consent, Assert.Single(provider.Allowed));
+        Assert.Equal(["hello", "ok"], viewModel.Messages.Select(m => m.Content));
+        Assert.Equal(2, provider.Requests);
+    }
+
+    [Fact]
+    public async Task AllowTools_IsNotOfferedForOtherErrors()
+    {
+        _runner.Answer(AuthError, exitCode: 1);
+        var viewModel = CreateViewModel();
+
+        await viewModel.AskAsync("hello");
+
+        Assert.Null(viewModel.Messages[^1].AllowToolsCommand);
+    }
+
+    private sealed class ConsentProvider : IAiProvider
+    {
+        public AiToolConsent Consent { get; } = new("key", "Codex 9.9", ["new_tool: does things."]);
+        public List<AiToolConsent> Allowed { get; } = [];
+        public int Requests { get; private set; }
+
+        public AiProviderType ProviderType => AiProviderType.ClaudeCode;
+        public string DisplayName => "Consent";
+        public AiProviderCapabilities Capabilities { get; } = new() { CommandName = "consent" };
+
+        public Task<AiProviderAvailability> CheckAvailabilityAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<AiChatResponse> SendMessageAsync(AiChatRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests++;
+            return Task.FromResult(Allowed.Count > 0
+                ? AiChatResponse.Ok("ok")
+                : AiChatResponse.Fail(Consent.Description) with { ToolConsent = Consent });
+        }
+
+        public void AllowTools(AiToolConsent consent) => Allowed.Add(consent);
+    }
+
+    [Fact]
     public async Task Retry_IsOfferedOnlyForTheLatestError()
     {
         _runner.Answer(AuthError, exitCode: 1);
@@ -613,19 +726,6 @@ public class AiChatViewModelTests : IDisposable
         var attachment = Assert.Single(viewModel.Attachments);
         Assert.Equal("notes.sql", attachment.Name);
         Assert.Contains("not a text file", viewModel.StatusText);
-    }
-
-    [Fact]
-    public void AttachObjects_IgnoresDuplicatesAndRemoveWorks()
-    {
-        var viewModel = CreateViewModel();
-        var orders = new DbObjectRef(DbObjectKind.Table, "dbo", "Orders");
-
-        viewModel.AttachObjects([orders, orders]);
-
-        var item = Assert.Single(viewModel.Attachments);
-        item.RemoveCommand.Execute().Subscribe();
-        Assert.Empty(viewModel.Attachments);
     }
 
     [Fact]
@@ -753,8 +853,8 @@ public class AiChatViewModelTests : IDisposable
     [Avalonia.Headless.XUnit.AvaloniaFact]
     public void ModelMenu_HasAnItemForEveryOptionBeforeItOpens()
     {
-        var viewModel = new AiChatViewModel(_connection, new AiProviderFactoryService(_runner), new FixedSettings(new AiProviderSettings()),
-            _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+        // A stand-in executable: the menu marks a CLI that is not found, and CI machines have none installed.
+        var viewModel = CreateViewModel();
         var view = new DataDeveloper.Views.AiChatView { DataContext = viewModel };
         var window = new Avalonia.Controls.Window { Content = view };
         window.Show();
@@ -763,12 +863,18 @@ public class AiChatViewModelTests : IDisposable
         var button = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(view)
             .OfType<Avalonia.Controls.Button>().First(b => b.Name == "ModelButton");
         var menu = Assert.IsType<Avalonia.Controls.MenuFlyout>(button.Flyout);
-        var labels = menu.Items.OfType<Avalonia.Controls.MenuItem>().Select(i => i.Header as string).ToList();
+        var providers = menu.Items.OfType<Avalonia.Controls.MenuItem>().ToList();
 
-        Assert.Contains("CLI default", labels);
-        Assert.Contains("Other model...", labels);
-        foreach (var option in AiChatViewModel.ModelOptions)
-            Assert.Contains(option.Label, labels);
+        // Claude and Codex are both offered, so each is an item whose submenu holds its models.
+        Assert.Equal("Claude Code", providers[0].Header);
+        Assert.True(providers[0].IsChecked);
+        Assert.StartsWith("Codex", providers[1].Header as string, StringComparison.Ordinal);
+        var claude = providers[0].Items.OfType<Avalonia.Controls.MenuItem>().Select(i => i.Header as string).ToList();
+        Assert.Equal("CLI default", claude[0]);
+        foreach (var option in viewModel.ModelOptions)
+            Assert.Contains(option.Label, claude);
+        Assert.Equal("Other Claude Code model...", claude[^1]);
+        Assert.Equal("Claude Code \u00B7 Sonnet (latest)", viewModel.ModelButtonText);
     }
 
     private sealed class ScriptedRunner : ICliProcessRunner
@@ -776,7 +882,9 @@ public class AiChatViewModelTests : IDisposable
         private readonly Queue<CliProcessResult> _answers = new();
         public List<CliProcessRequest> Requests { get; } = [];
 
-        public void Answer(string json, int exitCode = 0) => _answers.Enqueue(new CliProcessResult(true, exitCode, json, string.Empty, false));
+        // The real CLI always starts with the event that lists the tools offered to the model.
+        public void Answer(string json, int exitCode = 0) => _answers.Enqueue(new CliProcessResult(
+            true, exitCode, json.Contains("\"init\"") ? json : ClaudeCodeAiProviderTests.Init + "\n" + json, string.Empty, false));
 
         public Task<CliProcessResult> RunAsync(CliProcessRequest request, CancellationToken cancellationToken = default)
         {

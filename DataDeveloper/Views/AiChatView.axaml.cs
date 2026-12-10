@@ -1,3 +1,4 @@
+using DataDeveloper.Data.Ai;
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
@@ -7,11 +8,11 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using DataDeveloper.Data.Models;
 using DataDeveloper.Services;
 using DataDeveloper.ViewModels;
 
@@ -28,8 +29,6 @@ public partial class AiChatView : UserControl
 
         // The TextBox handles Enter itself (new line) before a bubbling KeyDown reaches us, so listen while tunnelling.
         DraftBox.AddHandler(KeyDownEvent, OnDraftKeyDown, RoutingStrategies.Tunnel);
-
-        BuildModelMenu();
 
         GotFocus += OnDescendantGotFocus;
     }
@@ -71,12 +70,17 @@ public partial class AiChatView : UserControl
         base.OnDataContextChanged(e);
 
         if (_viewModel is not null)
+        {
             _viewModel.Messages.CollectionChanged -= OnMessagesChanged;
+            _viewModel.ModelListsChanged -= BuildModelMenu;
+        }
 
         _viewModel = DataContext as AiChatViewModel;
         if (_viewModel is not null)
         {
+            BuildModelMenu();
             _viewModel.Messages.CollectionChanged += OnMessagesChanged;
+            _viewModel.ModelListsChanged += BuildModelMenu;
             Dispatcher.UIThread.Post(MessagesScroller.ScrollToEnd, DispatcherPriority.Background);
         }
     }
@@ -125,51 +129,121 @@ public partial class AiChatView : UserControl
             _viewModel.SendWithModifier = true;
     }
 
-    // Built once from AiChatViewModel.ModelOptions, so the list lives in a single place. Items must exist before the
-    // menu opens: an empty MenuFlyout shows up as a thin empty line.
+    private sealed record ModelChoice(AiProviderType ProviderType, string ModelId);
+
+    // Built from the providers' capabilities whenever the chat or its provider changes. Items must exist before the menu
+    // opens: an empty MenuFlyout shows up as a thin empty line. With several providers each one is an item whose
+    // submenu holds its models; with one, its models are listed directly.
     private void BuildModelMenu()
     {
-        if (ModelButton.Flyout is not MenuFlyout menu)
+        if (ModelButton.Flyout is not MenuFlyout menu || _viewModel is null)
             return;
 
-        menu.Items.Add(CreateModelItem("CLI default", string.Empty));
-        menu.Items.Add(new Separator());
+        menu.Items.Clear();
+        var providers = _viewModel.Providers;
+        if (providers.Count == 1)
+        {
+            AddModelItems(menu.Items, providers[0], otherHeader: "Other model...");
+            CheckCurrentModel(menu.Items);
+            return;
+        }
 
-        foreach (var option in AiChatViewModel.ModelOptions)
-            menu.Items.Add(CreateModelItem(option.Label, option.Id));
+        foreach (var provider in providers)
+        {
+            // Why it can't be used, or what choosing one of its models does.
+            var unavailable = _viewModel.DescribeUnavailable(provider);
+            var note = unavailable ?? (_viewModel.StartsNewChat(provider.ProviderType) ? "starts a new chat" : null);
+            var item = new MenuItem
+            {
+                Header = note is null ? provider.DisplayName : $"{provider.DisplayName} ({note})",
+                Tag = provider.ProviderType,
+                ToggleType = MenuItemToggleType.Radio,
+                GroupName = "Provider",
+                IsChecked = provider.ProviderType == _viewModel.ProviderType,
+                IsEnabled = unavailable is null
+            };
 
-        menu.Items.Add(new Separator());
-        var other = new MenuItem { Header = "Other model..." };
-        other.Click += OnOtherModelClick;
-        menu.Items.Add(other);
+            if (unavailable is null)
+            {
+                AddModelItems(item.Items, provider, otherHeader: $"Other {provider.DisplayName} model...");
+                CheckCurrentModel(item.Items);
+            }
+
+            menu.Items.Add(item);
+        }
     }
 
-    private MenuItem CreateModelItem(string header, string id)
+    private void AddModelItems(ItemCollection items, AiProviderInfo provider, string otherHeader)
     {
-        var item = new MenuItem { Header = header, Tag = id, ToggleType = MenuItemToggleType.Radio, GroupName = "Model" };
+        var models = _viewModel!.ModelsOf(provider.ProviderType);
+        items.Add(CreateModelItem("CLI default", provider.ProviderType, string.Empty));
+        if (models.Count > 0)
+            items.Add(new Separator());
+
+        foreach (var option in models)
+            items.Add(CreateModelItem(option.Label, provider.ProviderType, option.Id, option.Description));
+
+        // A model the CLI no longer lists (or one typed by the user) stays the chat's model, shown with its provider.
+        var current = _viewModel.Model?.Trim();
+        if (provider.ProviderType == _viewModel.ProviderType && !string.IsNullOrEmpty(current) &&
+            !models.Any(option => string.Equals(option.Id, current, StringComparison.OrdinalIgnoreCase)))
+            items.Add(CreateModelItem(current, provider.ProviderType, current));
+
+        items.Add(new Separator());
+        var other = new MenuItem { Header = otherHeader, Tag = new OtherModel(provider.ProviderType) };
+        other.Click += OnOtherModelClick;
+        items.Add(other);
+    }
+
+    private sealed record OtherModel(AiProviderType ProviderType);
+
+    private MenuItem CreateModelItem(string header, AiProviderType providerType, string id, string? description = null)
+    {
+        var item = new MenuItem
+        {
+            Header = header,
+            Tag = new ModelChoice(providerType, id),
+            ToggleType = MenuItemToggleType.Radio,
+            GroupName = $"Model-{providerType}"
+        };
+        if (!string.IsNullOrWhiteSpace(description))
+            ToolTip.SetTip(item, description);
         item.Click += OnModelItemClick;
         return item;
     }
 
-    // The check mark follows the current model, including one typed by the user (which matches no item).
+    // Rebuilt on opening so availability and "starts a new chat" are current. Lists of models older than the catalog's
+    // limit are read again, and the menu is rebuilt when they arrive.
     private void OnModelMenuOpening(object? sender, EventArgs e)
     {
-        if (_viewModel is null || sender is not MenuFlyout menu)
-            return;
+        BuildModelMenu();
+        _viewModel?.RefreshModels();
+    }
 
-        var current = _viewModel.Model?.Trim() ?? string.Empty;
-        foreach (var item in menu.Items.OfType<MenuItem>().Where(i => i.Tag is string))
-            item.IsChecked = string.Equals((string)item.Tag!, current, StringComparison.OrdinalIgnoreCase);
+    // The check mark follows the chat's model, including one typed by the user (which matches no item).
+    private void CheckCurrentModel(ItemCollection items)
+    {
+        var current = _viewModel?.Model?.Trim() ?? string.Empty;
+        foreach (var item in items.OfType<MenuItem>())
+        {
+            if (item.Tag is ModelChoice choice)
+                item.IsChecked = choice.ProviderType == _viewModel?.ProviderType &&
+                                 string.Equals(choice.ModelId, current, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private void OnModelItemClick(object? sender, RoutedEventArgs e)
     {
-        if (_viewModel is not null && sender is MenuItem { Tag: string id })
-            _viewModel.Model = id;
+        if (_viewModel is not null && sender is MenuItem { Tag: ModelChoice choice })
+            _viewModel.SelectModel(choice.ProviderType, choice.ModelId);
     }
 
     private void OnOtherModelClick(object? sender, RoutedEventArgs e)
     {
+        if (_viewModel is null || sender is not MenuItem { Tag: OtherModel other })
+            return;
+
+        _viewModel.BeginCustomModel(other.ProviderType);
         if (Resources["CustomModelFlyout"] is Flyout flyout)
             flyout.ShowAt(ModelButton);
     }
@@ -183,33 +257,47 @@ public partial class AiChatView : UserControl
         (content as StackPanel)?.Children.OfType<TextBox>().FirstOrDefault()?.Focus();
     }
 
-    // Enter (or Tab, which just leaves the field) confirms the typed model and closes the popup.
+    // Enter confirms the typed model; Escape closes the popup without changing the model.
     private void OnCustomModelKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key is not (Key.Enter or Key.Escape))
             return;
 
         e.Handled = true;
+        if (e.Key == Key.Enter)
+            _viewModel?.CommitCustomModel();
         if (Resources["CustomModelFlyout"] is Flyout flyout)
             flyout.Hide();
     }
 
     private void OnCustomModelDone(object? sender, RoutedEventArgs e)
     {
+        _viewModel?.CommitCustomModel();
         if (Resources["CustomModelFlyout"] is Flyout flyout)
             flyout.Hide();
     }
 
+    // Opening the usage also reads the account's windows again when the ones shown are old.
     private void OnUsageOpened(object? sender, EventArgs e)
     {
         if (sender is Flyout { Content: Control content })
             PreparePopup(content);
+        _viewModel?.RefreshRateLimits();
+    }
+
+    private async void OnShowLimitsClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not null)
+            await AiAssistantLimitsDialog.ShowAsync(this, _viewModel.AssistantLimits);
     }
 
     private async void OnOpenUsageClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is { } topLevel)
-            await topLevel.Launcher.LaunchUriAsync(new Uri("https://claude.ai/settings/usage"));
+        {
+            if (_viewModel?.UsagePage is { } page)
+                await topLevel.Launcher.LaunchUriAsync(page);
+        }
     }
 
     private void OnChatListOpened(object? sender, EventArgs e)
@@ -288,32 +376,5 @@ public partial class AiChatView : UserControl
     {
         if (command?.CanExecute(null) == true)
             command.Execute(null);
-    }
-
-    private void OnPickObjectsClick(object? sender, RoutedEventArgs e)
-    {
-        if (this.Resources["ObjectPickerFlyout"] is Flyout flyout)
-            flyout.ShowAt(AddButton);
-    }
-
-    private async void OnObjectPickerOpened(object? sender, EventArgs e)
-    {
-        if (_viewModel is null)
-            return;
-
-        if (sender is Flyout { Content: Control content })
-            PreparePopup(content);
-
-        await _viewModel.LoadObjectChoicesAsync();
-    }
-
-    // Clicking a table adds it and keeps the popup open so several can be picked in a row.
-    private void OnObjectSelected(object? sender, SelectionChangedEventArgs e)
-    {
-        if (sender is not ListBox { SelectedItem: DbObjectRef selected } list || _viewModel is null)
-            return;
-
-        _viewModel.AttachObjects([selected]);
-        list.SelectedItem = null;
     }
 }
