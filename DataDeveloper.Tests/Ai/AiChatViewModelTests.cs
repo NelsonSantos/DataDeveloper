@@ -853,8 +853,8 @@ public class AiChatViewModelTests : IDisposable
     [Avalonia.Headless.XUnit.AvaloniaFact]
     public void ModelMenu_HasAnItemForEveryOptionBeforeItOpens()
     {
-        var viewModel = new AiChatViewModel(_connection, new AiProviderFactoryService(_runner), new FixedSettings(new AiProviderSettings()),
-            _history, new AiSqlContextBuilder(new EmptySource(), DatabaseType.SqLite));
+        // A stand-in executable: the menu marks a CLI that is not found, and CI machines have none installed.
+        var viewModel = CreateViewModel();
         var view = new DataDeveloper.Views.AiChatView { DataContext = viewModel };
         var window = new Avalonia.Controls.Window { Content = view };
         window.Show();

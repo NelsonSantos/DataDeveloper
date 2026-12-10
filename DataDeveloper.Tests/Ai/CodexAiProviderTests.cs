@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using DataDeveloper.Data.Ai;
@@ -22,7 +23,8 @@ public class CodexAiProviderTests : IDisposable
         _home = Path.Combine(_folder, "home");
         Directory.CreateDirectory(_home);
         // The tools of this version were already checked, so no stand-in model server is needed.
-        File.WriteAllText(Path.Combine(_home, "datadeveloper-check.json"), $"[\"2|{_executable}|{Version}|\"]");
+        // Serialized, not typed by hand: the backslashes of a Windows path have to be escaped.
+        File.WriteAllText(Path.Combine(_home, "datadeveloper-check.json"), JsonSerializer.Serialize(new[] { $"2|{_executable}|{Version}|" }));
     }
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);
@@ -261,9 +263,9 @@ public class CodexAiProviderTests : IDisposable
         provider.AllowTools(new AiToolConsent("1|old-format", "Codex 0.1", ["x"]));
         provider.AllowTools(new AiToolConsent($"2|{_executable}|{Version}|", "Codex 0.146.1", ["x"]));
 
-        var saved = File.ReadAllText(Path.Combine(_home, "datadeveloper-check.json"));
+        var saved = JsonSerializer.Deserialize<string[]>(File.ReadAllText(Path.Combine(_home, "datadeveloper-check.json")))!;
         Assert.Contains($"2|{_executable}|{Version}|", saved);
-        Assert.DoesNotContain("old-format", saved);
+        Assert.DoesNotContain("1|old-format", saved);
     }
 
     [Fact]
