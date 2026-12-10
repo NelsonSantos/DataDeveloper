@@ -10,7 +10,7 @@
 - [x] Implementar visualizacao de tabelas tipo fluxograma
 - [ ] Ferramenta de backup
 - [ ] Ferramenta de transfer de estrutura/dados
-- [ ] MCP client/server
+- [ ] MCP client/server (o app já tem um servidor MCP local com `list_tables` e `describe_table`, usado só pelo assistente)
 - [x] Commit/rollback
 - [ ] Export CSV/JSON
 - [x] Criar menu Edit: copy/paste/undo/redo/find/replace/upper/lower/beatify/indent/unindent
@@ -63,5 +63,10 @@ Assistente de IA.
 - [ ] Anexar definições de procedures, functions e views, e diagnósticos somente leitura (sessões bloqueadas, queries lentas, índices ausentes, planos) para os cinco bancos
 - [x] "Try again" no último erro (ou depois de Stop): reenvia a mesma mensagem e anexos sem duplicar; a estrutura que foi numa chamada sem resposta é enviada de novo
 - [ ] "Try again" depois de trocar de chat ou reabrir o app (os anexos da mensagem que falhou ficam só em memória); botão "Sign in" em erro de autenticação
-- [ ] Codex e Gemini CLI (PR C), anexo de imagens, janela flutuante e arrastar objetos do Schema Explorer para o chat
-- [ ] Porcentagem de uso da sessão e da semana: a CLI só informa estado e horário de reset, sem consumo
+- [x] Codex e Gemini (pelo Antigravity), com escolha de provider e modelo por chat
+- [ ] Anexo de imagens, janela flutuante e arrastar objetos do Schema Explorer para o chat
+- [ ] Enxergar os outros schemas nos bancos além do SQL Server (#148)
+- [ ] Ferramentas para descrever views, procedures e functions (#128), índices e relacionamentos (#129) e inserir script no editor (#130)
+- [ ] Antigravity: validar o login por código numa máquina sem login, o hook no Windows e no Linux, e revisar os termos do Google antes do release
+- [ ] Busca na web opcional (hoje desligada em todos os providers)
+- [x] Porcentagem de uso da sessão e da semana, lida das CLIs sem enviar mensagem

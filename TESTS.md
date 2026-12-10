@@ -70,6 +70,19 @@ RUN_DB_INTEGRATION_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.c
 
 - Any new tool must keep the same rules: read-only, no SQL or SQL fragment as an argument, names checked against the catalog and no row data in the answer.
 
+### AI providers
+
+Each provider is validated by the regular tests with a scripted command line tool, and by hand in the app with a signed-in one:
+
+1. **Preferences > AI Assistant**: the provider is **Ready**, **Test** answers, and the usage bars show.
+2. In a chat, ask for a query over tables you did not name: the answer uses real table and column names.
+3. Send a second message that depends on the first, then delete the chat.
+4. Ask it to search the web or to run a command: it must say it can't.
+
+### Claude Code CLI
+
+The Claude provider talks to `claude` with stream JSON. Its arguments, tool check and parsing are covered by `DataDeveloper.Tests/Ai/ClaudeCodeAiProviderTests.cs`. It has no integration test; validate it by hand with the steps above.
+
 ### Codex CLI
 
 The Codex provider talks to `codex app-server`. Its protocol, restrictions and tool check are covered by the regular tests under `DataDeveloper.Tests/Ai/CodexAiProviderTests.cs`, with a scripted app server. To run the installed `codex` instead, which needs no sign-in because the tests use a stand-in model server on the loopback:
@@ -79,7 +92,9 @@ RUN_CODEX_CLI_TESTS=1 dotnet test DataDeveloper.Tests/DataDeveloper.Tests.csproj
 ```
 
 - They check the tools the installed version offers the model and run a conversation that is created, resumed and deleted. Each test uses its own temporary Codex folder, so your own `~/.codex` is never read.
-- Run them after updating Codex: if a new version offers a tool the app does not accept, the check fails and the app refuses Codex until the list in `CodexToolInventory` is reviewed.
+- Run them after updating Codex: if a new version offers a tool the app does not accept, the app lists it and asks the user to allow that version. Review the list in `CodexToolInventory` when that happens.
+
+### Antigravity CLI
 
 The Antigravity provider talks to `agy acp`. Its generated files, permission decisions and check are covered by `DataDeveloper.Tests/Ai/AntigravityAiProviderTests.cs`, with a scripted agent. To run the installed, signed-in `agy` instead (this sends a few short real messages, which count against your usage):
 
