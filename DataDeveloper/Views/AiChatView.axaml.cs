@@ -286,6 +286,12 @@ public partial class AiChatView : UserControl
         _viewModel?.RefreshRateLimits();
     }
 
+    private async void OnShowLimitsClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel is not null)
+            await AiAssistantLimitsDialog.ShowAsync(this, _viewModel.AssistantLimits);
+    }
+
     private async void OnOpenUsageClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is { } topLevel)

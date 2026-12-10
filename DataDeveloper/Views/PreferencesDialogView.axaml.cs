@@ -13,6 +13,12 @@ public partial class PreferencesDialogView : UserControl
         InitializeComponent();
     }
 
+    private async void OnShowLimitsClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is PreferencesViewModel viewModel)
+            await AiAssistantLimitsDialog.ShowAsync(this, viewModel.AssistantLimits);
+    }
+
     private async void OnBrowseExecutableClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not PreferencesViewModel viewModel || TopLevel.GetTopLevel(this) is not { } topLevel)

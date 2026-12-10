@@ -127,6 +127,9 @@
                         </ItemsControl>
                     </StackPanel>
 
+                    <Button Content="See what the assistant can and can't do" Classes="dialog-button primary"
+                            HorizontalAlignment="Left" Click="OnShowLimitsClick" />
+
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <Button Content="Test" Classes="dialog-button" Command="{Binding TestCommand}" />
                         <Button Content="Sign in" Classes="dialog-button" Command="{Binding SignInCommand}" IsVisible="{Binding SupportsSignIn}" />
