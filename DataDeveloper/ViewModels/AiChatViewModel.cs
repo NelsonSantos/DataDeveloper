@@ -38,7 +38,6 @@ public partial class AiChatViewModel : ViewModelBase
     private readonly List<AiChatMessage> _history = [];
     private Guid? _chatId;
     private bool _isApplyingChat;
-    private IReadOnlyList<DbObjectRef> _allObjects = [];
     private CancellationTokenSource? _cancellation;
     // What this session consumed and the account's usage windows, kept per provider: each has its own account.
     private readonly Dictionary<AiProviderType, AiUsage> _sessionUsage = [];
@@ -92,7 +91,6 @@ public partial class AiChatViewModel : ViewModelBase
         _sendWithModifier = settingsRepository.LoadSendWithModifier();
         this.WhenAnyValue(vm => vm.SendWithModifier).Skip(1).Subscribe(settingsRepository.SaveSendWithModifier);
 
-        this.WhenAnyValue(vm => vm.ObjectFilter).Subscribe(_ => ApplyObjectFilter());
         this.WhenAnyValue(vm => vm.SendWithModifier).Subscribe(_ =>
         {
             this.RaisePropertyChanged(nameof(InputHint));
@@ -228,7 +226,6 @@ public partial class AiChatViewModel : ViewModelBase
 
     public ObservableCollection<AiChatMessageViewModel> Messages { get; } = [];
     public ObservableCollection<AiAttachmentItem> Attachments { get; } = [];
-    public ObservableCollection<DbObjectRef> ObjectChoices { get; } = [];
 
     /// <summary>The connection's conversations as listed in the picker, most recently active first.</summary>
     public ObservableCollection<AiChatListItem> Chats { get; } = [];
@@ -304,7 +301,6 @@ public partial class AiChatViewModel : ViewModelBase
     [Reactive] private string _statusText = string.Empty;
     [Reactive] private string _model = string.Empty;
     [Reactive] private AiProviderType _providerType;
-    [Reactive] private string _objectFilter = string.Empty;
 
     /// <summary>How full the model's context is for this chat, 0 to 1; drives the ring next to the model button.</summary>
     [Reactive] private double _contextFraction;
@@ -350,7 +346,6 @@ public partial class AiChatViewModel : ViewModelBase
     {
         _contextBuilder.Invalidate();
         _metadataTools?.Invalidate();
-        _allObjects = [];
 
         // Structures the conversation already holds may be out of date now, so the next message describes them again.
         _redescribeSchema = true;
@@ -378,7 +373,7 @@ public partial class AiChatViewModel : ViewModelBase
     }
 
     public AiAttachmentItem CreateTextAttachment(string name, string content) =>
-        new(name, content, null, RemoveAttachment);
+        new(name, content, RemoveAttachment);
 
     public async Task AttachFileAsync(string path)
     {
@@ -405,32 +400,6 @@ public partial class AiChatViewModel : ViewModelBase
         {
             StatusText = exception.Message;
         }
-    }
-
-    public void AttachObjects(IEnumerable<DbObjectRef> objects)
-    {
-        foreach (var databaseObject in objects)
-        {
-            if (Attachments.Any(a => a.DatabaseObject is not null && a.DatabaseObject == databaseObject))
-                continue;
-
-            Attachments.Add(new AiAttachmentItem(databaseObject.QualifiedName, null, databaseObject, RemoveAttachment));
-        }
-    }
-
-    public async Task LoadObjectChoicesAsync()
-    {
-        try
-        {
-            _allObjects = await _contextBuilder.GetObjectsAsync();
-        }
-        catch (Exception exception)
-        {
-            StatusText = $"The database objects could not be listed: {exception.Message}";
-            _allObjects = [];
-        }
-
-        ApplyObjectFilter();
     }
 
     /// <summary>
@@ -463,14 +432,6 @@ public partial class AiChatViewModel : ViewModelBase
     }
 
     private void RemoveAttachment(AiAttachmentItem attachment) => Attachments.Remove(attachment);
-
-    private void ApplyObjectFilter()
-    {
-        var filter = ObjectFilter.Trim();
-        ObjectChoices.Clear();
-        foreach (var item in _allObjects.Where(o => filter.Length == 0 || o.QualifiedName.Contains(filter, StringComparison.OrdinalIgnoreCase)).Take(200))
-            ObjectChoices.Add(item);
-    }
 
     private void Stop() => _cancellation?.Cancel();
 
@@ -702,9 +663,8 @@ public partial class AiChatViewModel : ViewModelBase
             _failedTurn = null;
         }
 
-        var files = attachments.Where(a => a.TextContent is not null).Select(a => new AiTextAttachment(a.Name, a.TextContent!)).ToList();
-        var objects = attachments.Where(a => a.DatabaseObject is not null).Select(a => a.DatabaseObject!).ToList();
-        var historyText = AiPromptComposer.DescribeForHistory(text, files, objects.Select(o => o.QualifiedName).ToList());
+        var files = attachments.Select(a => new AiTextAttachment(a.Name, a.TextContent)).ToList();
+        var historyText = AiPromptComposer.DescribeForHistory(text, files);
 
         StatusText = string.Empty;
 
@@ -745,22 +705,22 @@ public partial class AiChatViewModel : ViewModelBase
             using var tools = OpenTools(provider);
             var withTools = tools is not null;
 
-            // Tables mentioned or attached in recent turns stay relevant, so their structure keeps being offered.
+            // Tables mentioned in recent turns stay relevant, so their structure keeps being offered.
             var recentText = string.Join("\n", previous.TakeLast(RelevantHistoryMessages).Select(m => m.ModelContent ?? m.Content));
             var relevantText = text + "\n" + string.Join("\n", files.Select(f => f.Content)) + "\n" + recentText;
 
             // The system prompt is the same on every call (the CLI caches it); the structure of the relevant objects
             // goes with the message instead, and only what the conversation doesn't have yet.
-            // With the tools only the objects attached on purpose are described up front.
-            var structureText = withTools ? string.Empty : relevantText;
             var systemPrompt = await _contextBuilder.BuildStableSystemPromptAsync(withTools, cancellationToken);
-            var newStructure = await _contextBuilder.BuildStructureContextAsync(structureText, objects, knownStructure, cancellationToken);
+            var newStructure = withTools
+                ? string.Empty
+                : await _contextBuilder.BuildStructureContextAsync(relevantText, knownStructure, cancellationToken);
             var prompt = AiPromptComposer.Compose(text, files, newStructure);
 
             // A call that starts from nothing (a new session, a lost one, or no session at all) needs every structure.
-            var freshPrompt = knownStructure.Count == 0
+            var freshPrompt = withTools || knownStructure.Count == 0
                 ? prompt
-                : AiPromptComposer.Compose(text, files, await _contextBuilder.BuildStructureContextAsync(structureText, objects, null, cancellationToken));
+                : AiPromptComposer.Compose(text, files, await _contextBuilder.BuildStructureContextAsync(relevantText, null, cancellationToken));
 
             // Keep what the model saw, so later turns and a rebuilt session still have the attachments and structures.
             var modelContent = files.Count > 0 || newStructure.Length > 0 ? prompt : null;

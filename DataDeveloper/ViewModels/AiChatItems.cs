@@ -86,20 +86,18 @@ public sealed partial class AiChatMessageViewModel : ViewModelBase
 /// <summary>One usage window of the account ("Session (5h)") as listed in the usage popover.</summary>
 public sealed record AiUsageLimitItem(string Label, string Detail, bool IsWarning);
 
-/// <summary>Something added to the next message: the text of a file, the current query, or a database object.</summary>
+/// <summary>Something added to the next message: the text of a file or the current query.</summary>
 public sealed class AiAttachmentItem : ViewModelBase
 {
-    public AiAttachmentItem(string name, string? textContent, DbObjectRef? databaseObject, Action<AiAttachmentItem> remove)
+    public AiAttachmentItem(string name, string textContent, Action<AiAttachmentItem> remove)
     {
         Name = name;
         TextContent = textContent;
-        DatabaseObject = databaseObject;
         RemoveCommand = ReactiveCommand.Create(() => remove(this));
     }
 
     public string Name { get; }
-    public string? TextContent { get; }
-    public DbObjectRef? DatabaseObject { get; }
+    public string TextContent { get; }
     public ReactiveCommand<Unit, Unit> RemoveCommand { get; }
 }
 

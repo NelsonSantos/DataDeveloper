@@ -62,14 +62,12 @@ public sealed partial class AiSqlContextBuilder
         _objects ??= (await _source.ListTablesAndViewsAsync(cancellationToken)).OrderBy(o => o.QualifiedName, StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <param name="relevantText">Text whose identifiers pick the objects described in detail (question, failed statement, attachments).</param>
-    /// <param name="explicitObjects">Objects the user attached on purpose; always described.</param>
     public async Task<string> BuildSystemPromptAsync(
         string relevantText,
-        IEnumerable<DbObjectRef> explicitObjects,
         CancellationToken cancellationToken = default)
     {
         var prompt = await BuildStableSystemPromptAsync(cancellationToken);
-        var structure = await BuildStructureContextAsync(relevantText, explicitObjects, null, cancellationToken);
+        var structure = await BuildStructureContextAsync(relevantText, null, cancellationToken);
         return structure.Length == 0 ? prompt : prompt + "\n" + structure;
     }
 
@@ -100,7 +98,7 @@ public sealed partial class AiSqlContextBuilder
         else
         {
             builder.AppendLine("Use only the objects and columns listed below; if you need something that is not listed, say so instead of guessing.");
-            builder.AppendLine("Columns are known only for objects described under \"Structure of the objects relevant to this message\" in the conversation. If the request needs the columns of a table that was never described, do not guess them: ask which tables to use and tell the user to mention their names or add them with + > Tables / Views.");
+            builder.AppendLine("Columns are known only for objects described under \"Structure of the objects relevant to this message\" in the conversation. If the request needs the columns of a table that was never described, do not guess them: ask which tables to use and tell the user to mention their names.");
             builder.AppendLine("You cannot run anything: the user reviews and runs scripts themselves.");
         }
 
@@ -135,7 +133,6 @@ public sealed partial class AiSqlContextBuilder
     /// </summary>
     public async Task<string> BuildStructureContextAsync(
         string relevantText,
-        IEnumerable<DbObjectRef> explicitObjects,
         ISet<string>? alreadyDescribed,
         CancellationToken cancellationToken = default)
     {
@@ -149,7 +146,7 @@ public sealed partial class AiSqlContextBuilder
             return $"(The database structure could not be read: {exception.Message})";
         }
 
-        var pending = SelectDetailed(objects, relevantText, explicitObjects)
+        var pending = SelectDetailed(objects, relevantText)
             .Where(table => alreadyDescribed is null || !alreadyDescribed.Contains(table.QualifiedName))
             .ToList();
         if (pending.Count == 0)
@@ -182,19 +179,9 @@ public sealed partial class AiSqlContextBuilder
         return described;
     }
 
-    public static IReadOnlyList<DbObjectRef> SelectDetailed(
-        IReadOnlyList<DbObjectRef> objects,
-        string relevantText,
-        IEnumerable<DbObjectRef> explicitObjects)
+    public static IReadOnlyList<DbObjectRef> SelectDetailed(IReadOnlyList<DbObjectRef> objects, string relevantText)
     {
         var selected = new List<DbObjectRef>();
-
-        foreach (var explicitObject in explicitObjects)
-        {
-            var match = objects.FirstOrDefault(o => SameObject(o, explicitObject)) ?? explicitObject;
-            if (!selected.Contains(match))
-                selected.Add(match);
-        }
 
         var words = IdentifierRegex().Matches(relevantText).Select(m => m.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var candidate in objects)
@@ -206,7 +193,7 @@ public sealed partial class AiSqlContextBuilder
                 selected.Add(candidate);
         }
 
-        return selected.Take(MaxDetailedObjects).ToList();
+        return selected;
     }
 
     private async Task<string> DescribeAsync(DbObjectRef table, CancellationToken cancellationToken)
@@ -267,10 +254,6 @@ public sealed partial class AiSqlContextBuilder
 
         return column.Precision > 0 ? $"{column.DataType}({column.Precision},{column.Scale})" : column.DataType;
     }
-
-    private static bool SameObject(DbObjectRef left, DbObjectRef right) =>
-        string.Equals(left.Name, right.Name, StringComparison.OrdinalIgnoreCase) &&
-        (left.Schema is null || right.Schema is null || string.Equals(left.Schema, right.Schema, StringComparison.OrdinalIgnoreCase));
 
     public static string DatabaseName(DatabaseType type) => type switch
     {

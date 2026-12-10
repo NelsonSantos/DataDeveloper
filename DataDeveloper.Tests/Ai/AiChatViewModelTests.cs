@@ -729,19 +729,6 @@ public class AiChatViewModelTests : IDisposable
     }
 
     [Fact]
-    public void AttachObjects_IgnoresDuplicatesAndRemoveWorks()
-    {
-        var viewModel = CreateViewModel();
-        var orders = new DbObjectRef(DbObjectKind.Table, "dbo", "Orders");
-
-        viewModel.AttachObjects([orders, orders]);
-
-        var item = Assert.Single(viewModel.Attachments);
-        item.RemoveCommand.Execute().Subscribe();
-        Assert.Empty(viewModel.Attachments);
-    }
-
-    [Fact]
     public void InsertCode_UsesTheEditorHookOrExplainsWhyNot()
     {
         var viewModel = CreateViewModel();
