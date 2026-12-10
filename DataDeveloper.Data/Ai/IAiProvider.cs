@@ -51,6 +51,14 @@ public interface IAiProvider
     {
     }
 
+    /// <summary>
+    /// The sign-in of a vendor whose flow ends with a code the user brings back from the browser. The provider calls
+    /// <paramref name="askForCode"/> with the page to sign in on (when it knows it) and gets the code, or null when the
+    /// user gives up. Providers that need no code just sign in.
+    /// </summary>
+    Task<AiChatResponse> SignInWithCodeAsync(Func<Uri?, CancellationToken, Task<string?>> askForCode,
+        CancellationToken cancellationToken = default) => SignInAsync(cancellationToken);
+
     /// <summary>Starts the vendor's own sign-in flow (usually opens the browser) and waits for it to finish.</summary>
     Task<AiChatResponse> SignInAsync(CancellationToken cancellationToken = default);
 }

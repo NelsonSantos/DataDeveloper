@@ -1,4 +1,5 @@
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -11,6 +12,13 @@ public partial class PreferencesDialogView : UserControl
     public PreferencesDialogView()
     {
         InitializeComponent();
+    }
+
+    // Closing the window gives up a sign-in still waiting for its code, so the CLI does not stay running.
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        (DataContext as PreferencesViewModel)?.CancelSignIn();
+        base.OnDetachedFromVisualTree(e);
     }
 
     private async void OnShowLimitsClick(object? sender, RoutedEventArgs e)

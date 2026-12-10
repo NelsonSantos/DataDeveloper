@@ -43,6 +43,8 @@ public partial class PreferencesViewModel : ViewModelBase
         TestCommand = ReactiveCommand.CreateFromTask(() => Task.CompletedTask);
         SignInCommand = ReactiveCommand.CreateFromTask(() => Task.CompletedTask);
         AllowToolsCommand = ReactiveCommand.CreateFromTask(() => Task.CompletedTask);
+        ConfirmCodeCommand = ReactiveCommand.Create(() => { });
+        CancelCodeCommand = ReactiveCommand.Create(() => { });
     }
 
     public PreferencesViewModel(
@@ -78,11 +80,18 @@ public partial class PreferencesViewModel : ViewModelBase
         });
 
         SaveCommand = ReactiveCommand.Create<StyledElement>(element => Save(element));
-        CancelCommand = ReactiveCommand.Create<StyledElement>(element => element.GetParentWindow().Close());
+        CancelCommand = ReactiveCommand.Create<StyledElement>(element =>
+        {
+            CancelSignIn();
+            element.GetParentWindow().Close();
+        });
         var idle = this.WhenAnyValue(vm => vm.IsBusy, busy => !busy);
         TestCommand = ReactiveCommand.CreateFromTask(TestAsync, idle);
         SignInCommand = ReactiveCommand.CreateFromTask(SignInAsync, idle);
         AllowToolsCommand = ReactiveCommand.CreateFromTask(AllowToolsAsync, idle);
+        ConfirmCodeCommand = ReactiveCommand.Create(() => { _pendingCode?.TrySetResult(AuthorizationCode); },
+            this.WhenAnyValue(vm => vm.AuthorizationCode, code => !string.IsNullOrWhiteSpace(code)));
+        CancelCodeCommand = ReactiveCommand.Create(CancelSignIn);
 
         InitialRead = ReadAllProvidersAsync();
     }
@@ -149,6 +158,48 @@ public partial class PreferencesViewModel : ViewModelBase
     public decimal MinTimeoutSeconds => AiProviderSettings.MinTimeoutSeconds;
     public decimal MaxTimeoutSeconds => AiProviderSettings.MaxTimeoutSeconds;
 
+    // The sign-in waiting for the code of the browser, and the provider it belongs to.
+    private TaskCompletionSource<string?>? _pendingCode;
+    private AiProviderType _pendingCodeProvider;
+
+    /// <summary>The selected provider's sign-in is waiting for the code the browser showed.</summary>
+    [Reactive] private bool _isAskingForCode;
+
+    /// <summary>The page to sign in on, in case the browser did not open by itself.</summary>
+    [Reactive] private string _signInLink = string.Empty;
+
+    [Reactive] private string _authorizationCode = string.Empty;
+
+    public ReactiveCommand<Unit, Unit> ConfirmCodeCommand { get; }
+    public ReactiveCommand<Unit, Unit> CancelCodeCommand { get; }
+
+    /// <summary>Gives up a sign-in that is waiting for its code.</summary>
+    public void CancelSignIn() => _pendingCode?.TrySetResult(null);
+
+    private async Task<string?> AskForCodeAsync(AiProviderType providerType, Uri? page, CancellationToken cancellationToken)
+    {
+        var pending = new TaskCompletionSource<string?>();
+        _pendingCode = pending;
+        _pendingCodeProvider = providerType;
+        SignInLink = page?.ToString() ?? string.Empty;
+        AuthorizationCode = string.Empty;
+        IsAskingForCode = _providerType == providerType;
+
+        using var registration = cancellationToken.Register(() => pending.TrySetCanceled(cancellationToken));
+        try
+        {
+            return await pending.Task;
+        }
+        finally
+        {
+            // The code is not kept.
+            _pendingCode = null;
+            IsAskingForCode = false;
+            SignInLink = string.Empty;
+            AuthorizationCode = string.Empty;
+        }
+    }
+
     private void ShowProvider(AiProviderInfo? provider)
     {
         if (provider is null)
@@ -160,6 +211,7 @@ public partial class PreferencesViewModel : ViewModelBase
         Model = settings.Model ?? string.Empty;
         TimeoutSeconds = settings.TimeoutSeconds;
         ProviderName = provider.DisplayName;
+        IsAskingForCode = _pendingCode is not null && _pendingCodeProvider == provider.ProviderType;
         SupportsSignIn = provider.Capabilities.SupportsSignIn;
         ReportsUsage = provider.Capabilities.ReadsRateLimits;
         AssistantLimits = AiAssistantLimits.For(provider.ProviderType);
@@ -205,6 +257,7 @@ public partial class PreferencesViewModel : ViewModelBase
 
     private void Save(StyledElement element)
     {
+        CancelSignIn();
         SaveAll();
         element.GetParentWindow().Close(true);
     }
@@ -237,7 +290,8 @@ public partial class PreferencesViewModel : ViewModelBase
         try
         {
             var provider = _providerFactory.Create(BuildSettings());
-            var response = await provider.SignInAsync();
+            var providerType = _providerType;
+            var response = await provider.SignInWithCodeAsync((page, token) => AskForCodeAsync(providerType, page, token));
             signedIn = response.Success;
 
             if (!signedIn)
